@@ -29,6 +29,8 @@ const STEP: u32 = WM_APP + 2; // the next screen refresh, see pace.rs
 const ASKED: u32 = WM_APP + 3; // a window was minimised without us
 const MS: f32 = 400.0; // from the window's place into the icon
 const PIECES: usize = 32;
+const LEVELS: usize = 6; // of the picture, each half as wide as the one before
+const GAP: usize = 2; // pixels beside each of them
 const START: f32 = 0.07; // the first bit of the way is too small to see, so it would only look like waiting
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +117,87 @@ fn piece(side: Side, size: (f32, f32), (from, to): (Area, Area), corner: (f32, f
     (cut, if upright { swapped(&m) } else { m })
 }
 
+/// `piece`, for the level of the picture that fits.
+fn shown(side: Side, size: (f32, f32), way: (Area, Area), corner: (f32, f32), p: f32, i: usize) -> (D2D_RECT_F, Matrix4x4) {
+    let wide = if side.upright() { size.1 } else { size.0 };
+    let (at, n) = levels(wide as usize)[level(side, wide, way, p, i)];
+    let size = if side.upright() { (size.0, n as f32) } else { (n as f32, size.1) };
+    moved(piece(side, size, way, corner, p, i), at as f32, side.upright())
+}
+
+/// Which level of the picture piece `i` should use: the one that is at most twice as wide as the piece on the screen. With a
+/// wider one the compositor would skip whole columns, and the edges and letters would flicker between black and white.
+fn level(side: Side, wide: f32, (from, to): (Area, Area), p: f32, i: usize) -> usize {
+    let (_, l, r) = line(&turned(from, side), &turned(to, side), p, (i as f32 + 0.5) / PIECES as f32);
+    ((wide / (r - l).max(1.0)).log2() + 0.01).clamp(0.0, LEVELS as f32 - 1.0) as usize
+}
+
+/// The same place on the screen for a picture that starts `by` pixels further, to the right or, `upright`, further down.
+fn moved((cut, m): (D2D_RECT_F, Matrix4x4), by: f32, upright: bool) -> (D2D_RECT_F, Matrix4x4) {
+    let (x, y) = if upright { (0.0, by) } else { (by, 0.0) };
+    let cut = if cut.right > cut.left { D2D_RECT_F { left: cut.left + x, top: cut.top + y, right: cut.right + x, bottom: cut.bottom + y } } else { cut };
+    (cut, Matrix4x4 { M41: m.M41 - x * m.M11 - y * m.M21, M42: m.M42 - x * m.M12 - y * m.M22, M44: m.M44 - x * m.M14 - y * m.M24, ..m })
+}
+
+/// Where each level starts and how wide it is, for a picture this wide.
+fn levels(wide: usize) -> [(usize, usize); LEVELS] {
+    let (mut at, mut n) = (GAP, wide);
+    std::array::from_fn(|_| {
+        let one = (at, n);
+        at += n + 2 * GAP;
+        n = n.div_ceil(2);
+        one
+    })
+}
+
+/// The mean of two pixels.
+fn mean(a: u32, b: u32) -> u32 {
+    (a & b) + (((a ^ b) & 0xfefe_fefe) >> 1)
+}
+
+/// Writes all levels of a picture side by side, or `upright` one below the other. `line` is the length of a line there.
+/// The outermost pixels of each are repeated beside it, because the compositor mixes neighbours.
+fn spread(all: &[u32], wide: usize, upright: bool, out: &mut [u32], line: usize) {
+    let high = all.len() / wide;
+    let at = levels(if upright { high } else { wide });
+    if !upright {
+        for (row, out) in all.chunks_exact(wide).zip(out.chunks_exact_mut(line)) {
+            out[at[0].0..][..wide].copy_from_slice(row);
+            for w in at.windows(2) {
+                let (big, small) = out.split_at_mut(w[1].0);
+                let big = &big[w[0].0..][..w[0].1];
+                for (s, two) in small.iter_mut().zip(big.chunks(2)) {
+                    *s = mean(two[0], two[two.len() - 1]);
+                }
+            }
+            for (l, n) in at {
+                let (a, b) = (out[l], out[l + n - 1]);
+                out[l - GAP..l].fill(a);
+                out[l + n..][..GAP].fill(b);
+            }
+        }
+        return;
+    }
+    for (y, row) in all.chunks_exact(wide).enumerate() {
+        out[(at[0].0 + y) * line..][..wide].copy_from_slice(row);
+    }
+    for w in at.windows(2) {
+        let (big, small) = out.split_at_mut(w[1].0 * line);
+        for y in 0..w[1].1 {
+            let row = |y: usize| &big[(w[0].0 + y.min(w[0].1 - 1)) * line..][..wide];
+            for ((s, a), b) in small[y * line..][..wide].iter_mut().zip(row(2 * y)).zip(row(2 * y + 1)) {
+                *s = mean(*a, *b);
+            }
+        }
+    }
+    for (t, n) in at {
+        for g in 1..=GAP {
+            out.copy_within(t * line..t * line + wide, (t - g) * line);
+            out.copy_within((t + n - 1) * line..(t + n - 1) * line + wide, (t + n - 1 + g) * line);
+        }
+    }
+}
+
 /// The same with x and y exchanged, in the picture and on the screen.
 fn swapped(m: &Matrix4x4) -> Matrix4x4 {
     Matrix4x4 { M11: m.M22, M12: m.M21, M14: m.M24, M21: m.M12, M22: m.M11, M24: m.M14, M41: m.M42, M42: m.M41, ..*m }
@@ -163,33 +246,59 @@ fn round(all: &mut [u32], wide: usize, radius: f32) {
     }
 }
 
-/// A copy of what a window looks like, also of a minimised one. It lies in a hidden window of ours, where the compositor
-/// finds it.
+/// Takes the thin frame away that Windows draws around a window, at the two sides that bend. Squeezed together it would be a
+/// row of dark dashes. The round corners keep theirs.
+fn unframe(all: &mut [u32], wide: usize, upright: bool, frame: usize, corner: usize) {
+    let high = all.len() / wide;
+    let (across, along) = if upright { (high, wide) } else { (wide, high) };
+    if across < 4 * frame || along < 2 * corner {
+        return;
+    }
+    for a in corner..along - corner {
+        let at = |c: usize| if upright { c * wide + a } else { a * wide + c };
+        for c in 0..frame {
+            all[at(c)] = all[at(frame)];
+            all[at(across - 1 - c)] = all[at(across - 1 - frame)];
+        }
+    }
+}
+
+/// A copy of what a window looks like, also of a minimised one, in all levels. It lies in a hidden window of ours, where the
+/// compositor finds it.
 struct Picture(HWND);
 
 impl Picture {
     /// `host` shows the window already.
-    fn of(host: HWND, size: SIZE) -> Result<Self> {
+    fn of(host: HWND, size: SIZE, scale: f32, upright: bool) -> Result<Self> {
         unsafe {
             let me = Self(win::create(w!("lumra picture"), false)?);
             let dc = CreateCompatibleDC(None);
             let mut bits = std::ptr::null_mut();
+            let (wide, high) = (size.cx as usize, size.cy as usize);
+            let (at, n) = levels(if upright { high } else { wide })[LEVELS - 1];
+            let whole = (at + n + GAP) as i32;
+            let full = if upright { SIZE { cy: whole, ..size } } else { SIZE { cx: whole, ..size } };
             let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size.cx, biHeight: -size.cy, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: full.cx, biHeight: -full.cy, biPlanes: 1, biBitCount: 32, ..Default::default() },
                 ..Default::default()
             };
             let bmp = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
             let old = SelectObject(dc, bmp.into());
             let ok = PrintWindow(host, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
             let _ = GdiFlush();
-            let all = std::slice::from_raw_parts_mut(bits as *mut u32, (size.cx * size.cy) as usize);
-            round(all, size.cx as usize, 8.0 * app().scale);
+            let (out, line) = (std::slice::from_raw_parts_mut(bits as *mut u32, full.cx as usize * full.cy as usize), full.cx as usize);
+            let mut all = Vec::with_capacity(wide * high);
+            out.chunks_exact(line).take(high).for_each(|l| all.extend_from_slice(&l[..wide]));
+            let radius = 8.0 * scale;
+            round(&mut all, wide, radius);
+            unframe(&mut all, wide, upright, scale.ceil() as usize, 2 * radius.ceil() as usize);
+            spread(&all, wide, upright, out, line);
             hide(me.0, true);
             let r = UpdateLayeredWindow(
                 me.0,
                 None,
                 Some(&POINT::default()),
-                Some(&size),
+                Some(&full),
                 Some(dc),
                 Some(&POINT::default()),
                 COLORREF(0),
@@ -384,7 +493,7 @@ impl Genie {
         if !still(h, true) {
             return Err(E_FAIL.into());
         }
-        let picture = Picture::of(self.host, size)?;
+        let picture = Picture::of(self.host, size, app().scale, side.upright())?;
         let corner = (from.left.min(to.left), from.top.min(to.top));
         let (w, b) = (from.right.max(to.right) - corner.0, from.bottom.max(to.bottom) - corner.1);
         let run = Run {
@@ -432,7 +541,7 @@ impl Genie {
         let stage = self.stage.get().ok_or(E_FAIL)?;
         let (size, corner) = ((r.size.cx as f32, r.size.cy as f32), (r.corner.0 as f32, r.corner.1 as f32));
         for (i, v) in r.pieces.iter().enumerate() {
-            let (cut, m) = piece(r.side, size, (r.from.into(), r.to.into()), corner, r.p.get(), i);
+            let (cut, m) = shown(r.side, size, (r.from.into(), r.to.into()), corner, r.p.get(), i);
             unsafe {
                 v.SetClip2(&cut)?;
                 v.SetTransform2(&m)?;
@@ -708,6 +817,59 @@ mod tests {
                 }
                 assert!(p < 100 || all.iter().all(|a| a.0.right <= a.0.left), "{side:?}: at the end nothing is left");
             }
+        }
+    }
+
+    #[test]
+    fn every_level_lies_at_the_same_place() {
+        let (window, size) = (Area { l: 600.0, t: 300.0, r: 1300.0, b: 800.0 }, (700.0, 500.0));
+        for (side, icon) in [(Side::Bottom, ICON), (Side::Left, Area { l: 24.0, t: 700.0, r: 64.0, b: 740.0 }), (Side::Right, Area { l: 1856.0, t: 420.0, r: 1896.0, b: 460.0 })] {
+            let wide = if side.upright() { size.1 } else { size.0 };
+            let mut most = 0;
+            for (p, i) in (0..100).flat_map(|p| (0..PIECES).map(move |i| (p as f32 / 100.0, i))) {
+                let (a, b) = (piece(side, size, (window, icon), (0.0, 0.0), p, i), shown(side, size, (window, icon), (0.0, 0.0), p, i));
+                most = most.max(level(side, wide, (window, icon), p, i));
+                if a.0.right <= a.0.left {
+                    continue;
+                }
+                let ends = |c: &D2D_RECT_F, m| [seen(m, (c.left, c.top)), seen(m, (c.right, c.bottom))];
+                for (a, b) in ends(&a.0, &a.1).into_iter().zip(ends(&b.0, &b.1)) {
+                    assert!((a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1, "{side:?} {p} {i}: {a:?} {b:?}");
+                }
+            }
+            assert!(most >= 3, "{side:?}: small pieces use small pictures");
+            assert_eq!(level(side, wide, (window, icon), 0.0, 5), 0);
+        }
+    }
+
+    #[test]
+    fn levels_are_means_with_the_same_edges() {
+        for upright in [false, true] {
+            // Black and white in turns: one half of it is grey.
+            let (w, h) = (9usize, 7usize);
+            let all: Vec<u32> = (0..w * h).map(|i| if (if upright { i / w } else { i % w }) % 2 == 0 { 0xffff_ffff } else { 0xff00_0000 }).collect();
+            let at = levels(if upright { h } else { w });
+            let whole = at[LEVELS - 1].0 + at[LEVELS - 1].1 + GAP;
+            let line = if upright { w } else { whole };
+            let mut out = vec![1u32; if upright { w * whole } else { whole * h }];
+            spread(&all, w, upright, &mut out, line);
+            assert!(!out.contains(&1), "everything is written");
+            let get = |n: usize| if upright { out[n * line + 3] } else { out[3 * line + n] };
+            assert_eq!((get(at[0].0), get(at[0].0 + 1), get(at[0].0 - 1)), (0xffff_ffff, 0xff00_0000, 0xffff_ffff));
+            assert_eq!((get(at[1].0), get(at[2].0)), (0xff7f_7f7f, 0xff7f_7f7f));
+            assert_eq!(get(at[1].0 + at[1].1), 0xffff_ffff, "the last one has no partner");
+        }
+    }
+
+    #[test]
+    fn the_frame_goes_at_the_sides_that_bend() {
+        let (w, h) = (30usize, 20usize);
+        for upright in [false, true] {
+            let mut all: Vec<u32> = (0..w * h).map(|i| if i % w == 0 || i % w == w - 1 || i / w == 0 || i / w == h - 1 { 0xff00_0000 } else { 0xffff_ffff }).collect();
+            unframe(&mut all, w, upright, 1, 4);
+            let (side, top) = (all[10 * w], all[15]);
+            assert_eq!((side, top), if upright { (0xff00_0000, 0xffff_ffff) } else { (0xffff_ffff, 0xff00_0000) });
+            assert_eq!(all[0], 0xff00_0000);
         }
     }
 
