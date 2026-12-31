@@ -9,6 +9,7 @@ Everything Lumra does, and how to change it. The short version is in the [README
 - **Alt+A**, or the colourful first dock icon, shows all apps.
 - Click a dock icon to open an app or bring all its windows to the front. When it is in front already, a click minimises its only window, or lists its windows if it has several. Right-click for its windows and to quit it.
 - An icon hops until its app is open. A minimised window bends into its icon and comes back out of it, like the genie on a Mac. Click the icon again on the way to turn it round. `minimize = "scale"` or Settings > Dock gives the simpler way back.
+- A **red badge** on an icon counts the notifications of that app that came since you last had it in front. It goes when you open the app or clear them in Notification Center. It counts what Windows shows as notifications, not unread mail or chats, and works once Lumra may read notifications: Windows asks when you open Notification Center for the first time. Settings > Dock switches it off.
 - A **grey dot** under an icon: the app has no window any more, but still runs, as chat programs do. Right-click it and choose **Stop Running in Background** to end it. It is asked in the way Windows asks when you sign out, and ended after two seconds if it is still there.
 - **Folders in the dock** stand beside the bin. At first there is Downloads. Click one to see what is in it: files open, folders open on the same sheet, and a second click or Escape closes it. The arrows, Enter and Backspace work too. Right-click it to sort it or to take it out of the dock. Drag a folder into the dock to add it, or right-click the space between the icons and choose **Add Folder...**. There is room for 8. They are listed in `folders.txt` in the settings folder.
 - Drag a dock icon to move it. Drag an open app to the left of the divider to keep it in the dock, and drag an icon high above the dock to remove it. Escape cancels.
@@ -69,6 +70,7 @@ Everything is kept in one text file, `%USERPROFILE%\.config\lumra\config.toml`. 
 | `dock.size`, `dock.magnify`, `dock.gap` | icon size, growth under the mouse, space to the edge of the screen |
 | `dock.autohide`, `dock.autohide_delay` | slide away when not used, and how long the mouse rests at the dock's edge to bring it back |
 | `dock.icon_plates`, `dock.hide_windows_taskbar` | behaviour |
+| `dock.badges` | a red badge with the number of new notifications on dock icons |
 | `dock.background` | a grey dot under apps that go on running after their last window closed |
 | `switcher.enabled` | `false` gives Windows' own Alt+Tab back |
 | `overview.enabled` | `false` gives Windows' own Windows+Tab back |

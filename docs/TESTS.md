@@ -14,6 +14,7 @@ The scripts in `tools` test the running program. Quit Lumra before you run them.
 - `test-files` works with files that it makes itself, and sends one of them through the Recycle Bin and back.
 - `test-preview` opens pictures and PDFs that it makes itself.
 - `test-tray` tries the icons of other programs and only runs in a virtual machine.
+- `test-badges` counts made-up notifications on dock icons, and `test-windows` clicks on an app with three windows.
 - `test-banners` shows banners for made-up notifications, and its copy only writes down when it would hide Windows' own.
 - `test-hush` does that for real, next to real notifications, and `test-sound.sh` takes the sound card away and brings it back; both only run in a virtual machine.
 - `test-control` switches everything in Control Center and puts it back (run it in a normal terminal).

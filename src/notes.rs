@@ -1,6 +1,6 @@
 //! Reads Windows' list of notifications, and removes the ones the user clears. Nothing is stored or sent anywhere.
 //! Windows may take a moment to answer, so every call runs on a thread of its own and answers with a message.
-use crate::{cfg, hush};
+use crate::{badge, cfg, hush};
 use std::{collections::HashSet, fs, path::PathBuf, time::SystemTime};
 use windows::{
     UI::Notifications::{Management::*, *},
@@ -49,13 +49,14 @@ fn one(n: &UserNotification) -> Result<Note> {
     })
 }
 
-fn read(remove: &[u32]) -> Result<Vec<Note>> {
+/// `ask` lets Windows ask the user for permission, if it never did.
+fn read(remove: &[u32], ask: bool) -> Result<Vec<Note>> {
     if let Some(v) = samples(remove) {
         return Ok(v);
     }
     let l = UserNotificationListener::Current()?;
     let mut s = l.GetAccessStatus()?;
-    if s == UserNotificationListenerAccessStatus::Unspecified {
+    if ask && s == UserNotificationListenerAccessStatus::Unspecified {
         s = l.RequestAccessAsync()?.join()?; // Windows asks the user
     }
     if s != UserNotificationListenerAccessStatus::Allowed {
@@ -93,7 +94,7 @@ pub fn ask(main: HWND, ask: usize, remove: Vec<u32>) {
     let main = main.0 as isize;
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let p = Box::into_raw(Box::new((ask, read(&remove).ok()) as Answer));
+        let p = Box::into_raw(Box::new((ask, read(&remove, true).ok()) as Answer));
         if PostMessageW(Some(HWND(main as *mut _)), crate::NOTES, WPARAM(0), LPARAM(p as isize)).is_err() {
             drop(Box::from_raw(p));
         }
@@ -111,9 +112,10 @@ pub fn stamp() -> [Option<SystemTime>; 3] {
     ["wpndatabase.db", "wpndatabase.db-wal", "sample-notes.txt"].map(|f| fs::metadata(p.join(f)).and_then(|m| m.modified()).ok())
 }
 
-/// What is on the list now, and the notifications on it that get a banner of ours.
+/// What is on the list now, whose it is and when it came, and the notifications on it that get a banner of ours.
 pub struct News {
     pub ids: HashSet<u32>,
+    pub waiting: badge::Waiting,
     pub new: Vec<Note>,
 }
 
@@ -132,20 +134,21 @@ fn fresh(all: Vec<Note>, known: &HashSet<u32>, now: i64) -> Vec<Note> {
 }
 
 /// Removes these notifications, then sends `main` what is new. What was there before never leaves the thread. The first time,
-/// without `known`, nothing is new.
-pub fn news(main: HWND, known: Option<HashSet<u32>>, remove: Vec<u32>) {
+/// without `known`, nothing is new. For `ask` see `read`.
+pub fn news(main: HWND, known: Option<HashSet<u32>>, remove: Vec<u32>, ask: bool) {
     let main = main.0 as isize;
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let news = read(&remove).ok().map(|all| {
+        let news = read(&remove, ask).ok().map(|all| {
             hush::begin();
             let ids = all.iter().map(|n| n.id).collect();
+            let waiting = all.iter().map(|n| (n.app.clone(), n.time)).collect();
             let mut new = known.map_or(vec![], |k| fresh(all, &k, now()));
             new.retain(|n| hush::whose(&n.app) == hush::Whose::Ours);
             if !new.is_empty() && !calm() {
                 new.clear();
             }
-            News { ids, new }
+            News { ids, waiting, new }
         });
         if news.is_none() {
             hush::sorry();

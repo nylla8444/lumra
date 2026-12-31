@@ -2,6 +2,7 @@
 //! Off, this costs nothing. On, a thread sleeps until Windows writes something down, and there are only windows while there
 //! are banners. What a notification says stays in memory, and only as long as its banner is there.
 use crate::{
+    badge,
     app::app,
     card::{self, Kit, M, W},
     center::{ease, way},
@@ -603,8 +604,9 @@ impl Eye {
     }
 }
 
-/// What is known of Windows' list. There is one while banners are switched on.
+/// What is known of Windows' list. There is one while banners or the badges on the dock are switched on.
 struct Watch {
+    banners: bool,
     known: Option<HashSet<u32>>, // not yet, or the numbers of all notifications that are there
     stamp: [Option<SystemTime>; 3],
     asking: bool,
@@ -616,17 +618,25 @@ struct Watch {
     _eye: Option<Eye>,
 }
 
-/// Switches banners on or off, as the settings say.
+/// Switches banners and badges on or off, as the settings say.
 pub fn apply() {
-    let on = app().cfg().b("notifications.banners", false);
-    if on == WATCH.with_borrow(|w| w.is_some()) {
-        return;
-    }
-    if !on {
+    let (on, badges) = (app().cfg().b("notifications.banners", false), badge::apply());
+    if !on && !badges {
         return stop();
     }
-    hush::want(true);
-    WATCH.set(Some(Watch { known: None, stamp: Default::default(), asking: false, again: false, remove: vec![], idle: None, looks: 0, ticks: 0, _eye: Eye::new(notes::place(), app().main) }));
+    let was = WATCH.with_borrow(|w| w.as_ref().map(|w| w.banners));
+    if was == Some(on) {
+        return;
+    }
+    hush::want(on);
+    if !on {
+        clear();
+    }
+    if was.is_some() {
+        WATCH.with_borrow_mut(|w| w.iter_mut().for_each(|w| w.banners = on));
+        return look(vec![]);
+    }
+    WATCH.set(Some(Watch { banners: on, known: None, stamp: Default::default(), asking: false, again: false, remove: vec![], idle: None, looks: 0, ticks: 0, _eye: Eye::new(notes::place(), app().main) }));
     look(vec![]);
 }
 
@@ -649,7 +659,7 @@ fn look(remove: Vec<u32>) {
         }
         (w.asking, w.again, w.stamp) = (true, false, notes::stamp());
         w.looks += 1;
-        notes::news(app().main, w.known.clone(), std::mem::take(&mut w.remove));
+        notes::news(app().main, w.known.clone(), std::mem::take(&mut w.remove), w.banners); // badges alone are no reason to ask the user
     })
 }
 
@@ -695,7 +705,12 @@ pub fn heard(news: Option<News>) {
     }) else {
         return; // switched off meanwhile
     };
-    if let Some(news) = news {
+    let Some(news) = news else {
+        badge::heard(vec![]);
+        return if again { look(vec![]) };
+    };
+    badge::heard(news.waiting);
+    {
         if let Some(h) = HOST.with_borrow(|h| h.clone()) {
             h.pass();
             h.queue.borrow_mut().keep(&news.ids);
@@ -713,8 +728,8 @@ pub fn heard(news: Option<News>) {
 /// Numbers and places for the tests. Never what a notification says or whose it is.
 pub fn describe() -> String {
     let mut t = WATCH.with_borrow(|w| match w {
-        Some(w) => format!("on=true known={} looks={}", w.known.as_ref().map_or("?".into(), |k| k.len().to_string()), w.looks),
-        None => "on=false known=? looks=0".into(),
+        Some(w) if w.banners => format!("on=true known={} looks={}", w.known.as_ref().map_or("?".into(), |k| k.len().to_string()), w.looks),
+        _ => "on=false known=? looks=0".into(),
     });
     t += &format!(" quiet={} welcome={}", hush::on(), welcome());
     let Some(h) = HOST.with_borrow(|h| h.clone()) else { return t + " banners=0 moving=false over=false\n" };

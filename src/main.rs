@@ -5,6 +5,7 @@ mod app;
 mod appbar;
 mod apps;
 mod ask;
+mod badge;
 mod banner;
 mod bar;
 mod behind;

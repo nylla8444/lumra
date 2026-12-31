@@ -3,6 +3,7 @@ use crate::{
     app::{App, app},
     appbar,
     apps::{self, Entry},
+    badge,
     behind::Behind,
     cfg,
     edge::Edge,
@@ -155,6 +156,7 @@ struct Art {
     scale: f32,
     light: bool,
     labels: HashMap<String, Sprite>,
+    badges: HashMap<(String, bool), Sprite>, // for an icon at rest, and one as large as it gets
 }
 
 /// How wide the plate of a name is.
@@ -162,6 +164,7 @@ fn label_width(g: &Gfx, name: &str, s: f32) -> Result<f32> {
     Ok((text_width(g, &g.font(13.0 * s, 500)?, name)? + 22.0 * s).ceil())
 }
 const LABEL: f32 = 25.0; // its height
+const BADGE: f32 = 0.42; // how high a badge is, as a part of its icon
 const LONGEST: f32 = 300.0; // beside an icon, where a longer name ends in dots
 
 impl Art {
@@ -176,7 +179,7 @@ impl Art {
             })
         };
         let (w, h) = if upright { (z.plate(), long.ceil()) } else { (long.ceil(), z.plate()) };
-        Ok(Self { plate: g.sprite(w as i32, h as i32, |rt| panel_edge(rt, w, h, radius, light))?, dot: dot(1.9 * scale, 0.75)?, front: dot(2.4 * scale, 0.75)?, behind: dot(1.9 * scale, 0.32)?, radius, scale, light, labels: HashMap::new() })
+        Ok(Self { plate: g.sprite(w as i32, h as i32, |rt| panel_edge(rt, w, h, radius, light))?, dot: dot(1.9 * scale, 0.75)?, front: dot(2.4 * scale, 0.75)?, behind: dot(1.9 * scale, 0.32)?, radius, scale, light, labels: HashMap::new(), badges: HashMap::new() })
     }
 
     /// A name on a small plate. Drawn when it is first needed, then kept.
@@ -199,6 +202,33 @@ impl Art {
             text(rt, &f, name, rect(8.0 * s, 0.0, w - 8.0 * s, h), &brush(rt, fg)?, Align::Center);
             Ok(())
         })
+    }
+
+    /// Draws the badge with this text, unless it is there already. `icon` is the size of the icon it is for.
+    fn want_badge(&mut self, g: &Gfx, t: &str, large: bool, icon: f32) -> Result<()> {
+        let key = (t.to_string(), large);
+        if !self.badges.contains_key(&key) {
+            let (h, f) = ((icon * BADGE).round(), g.font(icon * BADGE * 0.68, 600)?);
+            let w = (text_width(g, &f, t)? + h * 0.55).ceil().max(h);
+            let s = g.sprite(w as i32, h as i32, |rt| unsafe {
+                let rr = D2D1_ROUNDED_RECT { rect: rect(0.0, 0.0, w, h), radiusX: h / 2.0, radiusY: h / 2.0 };
+                rt.FillRoundedRectangle(&rr, &brush(rt, rgba(0.93, 0.20, 0.18, 1.0))?);
+                text(rt, &f, t, rect(0.0, 0.0, w, h), &brush(rt, rgba(1.0, 1.0, 1.0, 1.0))?, Align::Center);
+                Ok(())
+            })?;
+            self.badges.insert(key, s);
+        }
+        Ok(())
+    }
+
+    /// Puts a badge on the upper right corner of an icon. `out` is how far it may stand out of it.
+    fn put_badge(&self, to: &Canvas, t: &str, (x, y, s): (f32, f32, f32), rest: f32, out: f32) {
+        let Some(b) = self.badges.get(&(t.to_string(), s > rest + 0.5)) else { return };
+        let h = if s > rest + 0.5 { s * BADGE } else { b.height() };
+        let (w, out) = (b.width() * h / b.height(), out.min(s * 0.1));
+        let (l, t) = (x + s + out - w, y - out);
+        // At rest whole pixels keep the number sharp.
+        if s > rest + 0.5 { to.put(b, l, t, w, h) } else { to.put(b, l.round(), t.round(), w, h) }
     }
 
     /// Puts finished pictures in their places. No shape or text is drawn here, which keeps a frame short.
@@ -1051,7 +1081,17 @@ impl Dock {
             hop: self.bounce.borrow().get(&t.entry.id).map_or(0.0, |b| b.height() * z.icon * 0.44),
             dot: if t.wins.contains(&a.active.get()) { Some(Dot::Front) } else if !t.wins.is_empty() { Some(Dot::Open) } else { self.behind.has(&t.entry.id).then_some(Dot::Behind) },
         });
-        art.draw(&to, &view, ends, all, |i, x, y, s| self.icons.paint(&to, &tiles[i].entry.id, x, y, s));
+        let badges: Vec<Option<String>> = tiles.iter().map(|t| Some(badge::of(&t.entry.id)).filter(|n| *n > 0).map(badge::text)).collect();
+        for t in badges.iter().flatten() {
+            art.want_badge(&a.gfx, t, false, z.icon)?;
+            art.want_badge(&a.gfx, t, true, z.icon * z.mag)?;
+        }
+        art.draw(&to, &view, ends, all, |i, x, y, s| {
+            self.icons.paint(&to, &tiles[i].entry.id, x, y, s);
+            if let Some(t) = &badges[i] {
+                art.put_badge(&to, t, (x, y, s), z.icon, z.space * 0.5);
+            }
+        });
         trace::note("last icon", t0, pos[pos.len() - 1].0);
         *self.boxes.borrow_mut() = pos;
         if let (true, Some(i)) = (self.inside.get() && !self.lifted(), self.hit()) {
@@ -1064,6 +1104,13 @@ impl Dock {
         let r = surf.present(x, y, 255);
         trace::note("present", t, 0.0);
         r
+    }
+
+    /// The number on an icon changed.
+    pub fn badged(&self) {
+        if !self.covered.get() {
+            let _ = self.render();
+        }
     }
 
     /// The icon at the mouse.
@@ -1453,7 +1500,8 @@ impl Dock {
             let held = drag.as_ref().filter(|_| lifted == Some(i)).map_or(String::new(), |d| format!(" | lands at {:?}", d.to));
             let hop = self.bounce.borrow().get(&t.entry.id).map_or(String::new(), |b| format!(" | hops={:.2}", b.height()));
             let behind = if t.wins.is_empty() && self.behind.has(&t.entry.id) { " | background" } else { "" };
-            format!("{} | {} | pinned={} | x={x:.0} y={y:.0}{held}{hop}{behind} | windows={}", t.entry.name, t.entry.id, t.pinned, t.wins.len())
+            let badge = Some(badge::of(&t.entry.id)).filter(|n| *n > 0).map_or(String::new(), |n| format!(" | badge={n}"));
+            format!("{} | {} | pinned={} | x={x:.0} y={y:.0}{held}{hop}{behind}{badge} | windows={}", t.entry.name, t.entry.id, t.pinned, t.wins.len())
         };
         tiles.iter().enumerate().map(line).collect::<Vec<_>>().join("\n")
     }

@@ -41,6 +41,7 @@ minimize = "genie"      # how windows go into the dock: genie (they bend, as on 
 icon_plates = true      # put every icon on a matching rounded tile
 autohide = false        # true = slide away when not used, back when the mouse rests at that edge
 autohide_delay = 100    # how long the mouse rests there first, in milliseconds
+badges = true           # a red badge with the number of notifications that came since the app was in front
 background = true       # a grey dot under apps that go on running after their last window closed
 hide_windows_taskbar = true
 

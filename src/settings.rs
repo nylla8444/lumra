@@ -134,6 +134,7 @@ static PAGES: [Page; 9] = [
                 Row { key: "dock.autohide_delay", label: "Wait before showing", note: "", kind: slide(0.0, 1000.0, 50.0, 100.0, ("At once", "1 second"), wait), needs: "dock.autohide" },
             ],
             &[
+                row("dock.badges", "Number of new notifications on icons", Switch(true)),
                 row("dock.background", "Grey dot for apps that run without a window", Switch(true)),
                 row("dock.icon_plates", "Same tile behind every icon", Switch(true)),
                 row("dock.hide_windows_taskbar", "Hide the Windows taskbar", Switch(true)),
@@ -295,10 +296,10 @@ impl Row {
     fn height(&self) -> f32 {
         match self.kind {
             Looks => 106.0,
-            Slide(_) => 57.0,
+            Slide(_) => 54.0,
             Wall => 98.0,
             Grid => 28.0 + LINES as f32 * (SHOT.1 + APART.1) - APART.1,
-            _ if self.note.is_empty() => 42.0,
+            _ if self.note.is_empty() => 38.0,
             _ => 54.0,
         }
     }
