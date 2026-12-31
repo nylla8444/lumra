@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 windows-core = "0.62" # the implement macro names it
 windows-numerics = "0.3"
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
 
 [dependencies.windows]
 version = "0.62"

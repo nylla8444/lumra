@@ -8,6 +8,7 @@ use crate::{
     lock,
     menu::{At, Item},
     own::{self, CORNER, Frame, Inside, SETTINGS},
+    pack,
     side::SIDES,
     signs::{Sign, sign},
     walls::{self, Shots},
@@ -33,6 +34,8 @@ use windows::{
 use windows_numerics::Vector2;
 
 const WALLPAPER: usize = 1;
+const ICONS: &str = "icons.mac";
+const FETCHED: u32 = WM_APP + 40;
 pub const DOCK: usize = 2;
 pub const BAR: usize = 3;
 pub const ISLAND: usize = 4;
@@ -114,6 +117,7 @@ static PAGES: [Page; 9] = [
                 row("look.glass", "Glass", slide(0.0, 1.0, 0.01, 0.35, ("Clear", "Tinted"), share)),
                 row("look.corner", "Corners", slide(0.0, 40.0, 1.0, 20.0, ("Square", "Round"), plain)),
             ],
+            &[Row { key: ICONS, label: "Icons as on a Mac", note: "MacTahoe by vinceliuice. Downloads 10 MB from GitHub once", kind: Switch(false), needs: "" }],
         ],
     },
     Page { name: "Wallpaper", sign: Sign::Picture, colour: [0.20, 0.60, 0.95], groups: &[&[row("", "", Wall)], &[row("", "", Grid)]] },
@@ -419,6 +423,15 @@ struct Settings {
     walls: RefCell<Vec<PathBuf>>, // read when that page is first shown
     wall: RefCell<PathBuf>,       // the one on the desktop
     first: Cell<usize>,           // the first line of pictures that can be seen
+    fetch: Cell<Fetch>,
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Fetch {
+    #[default]
+    Idle,
+    Busy,
+    Failed,
 }
 
 impl Settings {
@@ -532,6 +545,26 @@ impl Settings {
         let _ = self.render();
     }
 
+    fn fetch_icons(&self) {
+        if self.fetch.replace(Fetch::Busy) != Fetch::Busy {
+            let to = self.frame.hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let ok = pack::fetch().is_ok();
+                let _ = unsafe { PostMessageW(Some(HWND(to as *mut _)), FETCHED, WPARAM(ok as usize), LPARAM(0)) };
+            });
+        }
+        let _ = self.render();
+    }
+
+    fn fetched(&self, ok: bool) {
+        self.fetch.set(if ok { Fetch::Idle } else { Fetch::Failed });
+        if ok {
+            self.save(ICONS, "true");
+        } else {
+            let _ = self.render();
+        }
+    }
+
     /// The menu with all programs. It comes back after each choice, because one often wants several.
     fn programs(self: &Rc<Self>, key: &'static str, all: Vec<(String, String)>, at: At) {
         let chosen = game::names(&app().cfg().s(key, ""));
@@ -573,6 +606,9 @@ impl Settings {
                 match row.kind {
                     Switch(usual) => {
                         let now = app().cfg().b(row.key, usual);
+                        if row.key == ICONS && !now && !pack::here() {
+                            return self.fetch_icons();
+                        }
                         self.save(row.key, if now { "false" } else { "true" });
                     }
                     Pick(usual, all) => {
@@ -705,7 +741,12 @@ impl Settings {
                 let (ink, soft) = (if live { &ink } else { &off }, if live { &soft } else { &off });
                 let y = (r.top + r.bottom) / 2.0;
                 let (l, end) = (r.left + 14.0, r.right - 14.0);
-                let mut under = row.note.to_string();
+                let mut under = match self.fetch.get() {
+                    Fetch::Busy if row.key == ICONS => "Downloading from GitHub...".into(),
+                    Fetch::Failed if row.key == ICONS => "The download did not work. Check the connection and try again".into(),
+                    _ if row.key == ICONS && pack::here() => "MacTahoe by vinceliuice, from GitHub, GPL-3.0".into(),
+                    _ => row.note.to_string(),
+                };
                 // A picture with round corners, or an empty tile until it is there.
                 let tile = |p: &Path, t: D2D_RECT_F, radius: f32| -> Result<()> {
                     rt.FillRoundedRectangle(&round(t, radius), &warm);
@@ -968,6 +1009,7 @@ impl Win for Shell {
                 }
                 WM_CAPTURECHANGED => me.rest(),
                 WM_MOUSEWHEEL if me.page.get() == WALLPAPER => me.scroll(if (w.0 >> 16) as i16 > 0 { -1 } else { 1 }),
+                FETCHED => me.fetched(w.0 != 0),
                 walls::READY => {
                     if me.shots.ready(l) {
                         let _ = me.render();
@@ -1008,6 +1050,7 @@ pub fn run(page: usize) -> Result<()> {
         walls: Default::default(),
         wall: Default::default(),
         first: Default::default(),
+        fetch: Default::default(),
     });
     me.find_walls();
     me.show()?;

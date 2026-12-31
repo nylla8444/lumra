@@ -1,6 +1,6 @@
 # Tests
 
-`cargo test` runs the unit tests, and in the folder `signin` those of the sign-in page.
+`cargo test` runs the unit tests, in the folder `signin` those of the sign-in page, and in the folder `setup` those of the setup. With `LUMRA_SETUP` set to a folder, the last ones write a picture of each state of its window there.
 
 The scripts in `tools` test the running program. Quit Lumra before you run them. Many show windows on the screen for a while, and real clicks only happen while one of Lumra's own windows is under the pointer (`guard.ps1`).
 

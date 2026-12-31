@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! lumra: a light macOS-style menu bar, dock and search box for Windows 11.
 mod activity;
+mod adapt;
 mod app;
 mod appbar;
 mod apps;
@@ -42,6 +43,7 @@ mod nets;
 mod notes;
 mod overview;
 mod own;
+mod pack;
 mod pace;
 mod page;
 mod peek;
@@ -653,6 +655,7 @@ fn main() -> Result<()> {
             Some("lock-picture") => return lock::set(), // the same, see lock.rs
             Some("folder-ask") => return stack::choose(), // the same, see stack.rs
             Some("lock-restore") => return lock::restore(),
+            Some("get-icons") => return Ok(pack::get()?),
             Some("activity") => return activity::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
             Some("preview") => return preview::run(args.get(1).map(String::as_str)),
             Some("files") => return browse::run(args.get(1).map(Into::into)),

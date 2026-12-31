@@ -2,6 +2,14 @@
 
 The version is in `Cargo.toml` and `signin/Cargo.toml`, and a release has the tag `v` and that number. While it begins with 0, settings may still change between versions.
 
+## Not released yet
+
+- **A setup with a window**: one file that installs, updates and removes Lumra, with a switch for everything it changes in Windows. Lumra is now in Windows' list of installed apps. The zip with the scripts is still there.
+- **Icons as on a Mac**, in Desktop Settings, Appearance: downloads the icons of MacTahoe from GitHub once and uses them for the apps that have one, light and dark. They are not in the installer.
+- Your own icons for any app go into the folder `icons` in the settings folder, as PNG, SVG, ICNS or ICO.
+- All other icons follow dark mode too: the tile is dark, white backgrounds are taken out, and black logos turn light.
+- Icons that are rounded squares themselves fill the tile, and small old icons lose the thin frame that Windows draws around them.
+
 ## 0.2.0, 30 December 2026
 
 mac-shell is now **Lumra**, and Mac sign-in is **Lumra Sign-in**.

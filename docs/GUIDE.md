@@ -68,7 +68,9 @@ Everything is kept in one text file, `%USERPROFILE%\.config\lumra\config.toml`. 
 | `dock.side` | the edge of the screen where the dock stands: `bottom`, `left` or `right` |
 | `dock.size`, `dock.magnify`, `dock.gap` | icon size, growth under the mouse, space to the edge of the screen |
 | `dock.autohide`, `dock.autohide_delay` | slide away when not used, and how long the mouse rests at the dock's edge to bring it back |
-| `dock.icon_plates`, `dock.hide_windows_taskbar` | behaviour |
+| `icons.mac` | icons as on a Mac, see [Icons](#icons). Switch it on in Desktop Settings, which also downloads them |
+| `dock.icon_plates` | every icon on a matching rounded tile that follows light and dark mode |
+| `dock.hide_windows_taskbar` | behaviour |
 | `dock.background` | a grey dot under apps that go on running after their last window closed |
 | `switcher.enabled` | `false` gives Windows' own Alt+Tab back |
 | `overview.enabled` | `false` gives Windows' own Windows+Tab back |
@@ -85,6 +87,16 @@ Everything is kept in one text file, `%USERPROFILE%\.config\lumra\config.toml`. 
 | `search.skip` | names of folders that the file search leaves out, such as `"Games, Backup"` |
 
 Dock icons are listed in `pins.txt` in the same folder, one per line, in order. Drag the icons to change the order, or right-click one to keep or remove it.
+
+## Icons
+
+**Desktop Settings > Appearance > Icons as on a Mac** downloads the icons of [MacTahoe](https://github.com/vinceliuice/MacTahoe-icon-theme) once, 10 MB from GitHub, into the folder `icons\MacTahoe` in the settings folder. They take about 17 MB there. Delete that folder to get rid of them, and switch the setting off and on to download them again.
+
+- File Explorer, Settings, Terminal, Notepad and other apps of Windows are known by Lumra. Other apps are found by their name.
+- An app without such an icon keeps its own, on a tile that matches.
+- In dark mode the tiles are dark, white backgrounds are taken out, and black logos turn light. This works for all icons, also without the download.
+
+**Your own icons** go into the folder `icons` in the settings folder, with the name that the app has in the Dock: `Steam.png`, and `Steam-dark.png` for dark mode if you have one. PNG, SVG, ICNS and ICO work, for example those from [macosicons.com](https://macosicons.com). They come before all others and need no switch. The Dock shows them after the next change of a setting or the next start.
 
 ## Limits
 

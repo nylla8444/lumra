@@ -13,6 +13,9 @@ if (Test-Path $Before) {
     Remove-Item $Before
 }
 foreach ($f in 'lumra.exe', 'folds-dark.png', 'folds-light.png', 'dunes-dark.png', 'dunes-light.png', 'Inter.ttf', 'Inter-LICENSE.txt', 'hotkey.txt', 'started.txt', 'timer.txt', 'lock.txt', 'lock.before') { Remove-Item (Join-Path $Home2 $f) -ErrorAction SilentlyContinue }
+foreach ($d in 'setup', 'icons\MacTahoe') { if (Test-Path "$Home2\$d") { Remove-Item "$Home2\$d" -Recurse -ErrorAction SilentlyContinue } }
+Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumra' -Recurse -ErrorAction SilentlyContinue
 if (Test-Path "$Home2\files") { Remove-Item "$Home2\files" -Recurse -ErrorAction SilentlyContinue }   # the names of your files, for the search
 if ($All) { foreach ($f in 'config.toml', 'pins.txt', 'folders.txt', 'wallpapers.txt', 'files-view.txt', 'files-sidebar.txt', 'note.txt', 'note-?.txt') { Remove-Item (Join-Path $Home2 $f) -ErrorAction SilentlyContinue } }
+foreach ($d in "$Home2\icons", $Home2) { if ((Test-Path $d) -and -not (Get-ChildItem $d -Force)) { Remove-Item $d -ErrorAction SilentlyContinue } }
 'Removed. Windows is back to how it was.'

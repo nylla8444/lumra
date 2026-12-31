@@ -12,7 +12,7 @@ A light, macOS style desktop for Windows 11: menu bar, Dock, Island, search, Ove
 - **Native.** No browser engine, and no graphics card needed.
 - **Careful.** Nothing is injected into other programs or into Windows. No administrator rights are needed.
 - **Yours.** A settings window, and one text file behind it.
-- **Private.** It sends nothing over the internet.
+- **Private.** It sends nothing about you over the internet.
 - **Easy to undo.** Quit it, and the Windows taskbar is back. Uninstall it, and Windows' settings are as before.
 
 ## What is in it
@@ -22,6 +22,7 @@ A light, macOS style desktop for Windows 11: menu bar, Dock, Island, search, Ove
 | **Menu bar** | clock, battery, sound, Wi-Fi, and the icons of other programs if you like |
 | **Island** | music, volume, charging, and quick timers |
 | **Dock** | at the bottom, left or right; drag to rearrange, folders that open on the spot, hiding, the genie effect |
+| **Icons** | as on a Mac, light and dark, for hundreds of apps; all others get a matching tile |
 | **Search** (Alt+Space) | apps, files on all drives, sums, settings, and what you copied |
 | **All apps** (Alt+A or the Windows key) | the app grid |
 | **Overview** (Windows+Tab) | all windows at once, still live, and virtual desktops |
@@ -35,7 +36,7 @@ A light, macOS style desktop for Windows 11: menu bar, Dock, Island, search, Ove
 
 ## Coming from mac-shell
 
-That was the name of this project until 0.1.0. Download the new version and run its `Install.cmd`: your settings, pins, notes and wallpaper come along.
+That was the name of this project until 0.1.0. Download the new version and run it: your settings, pins, notes and wallpaper come along.
 
 ## Pictures
 
@@ -119,14 +120,14 @@ So it is about as fast as Windows' index at what that is best at, and many times
 
 You need Windows 11, 64-bit.
 
-1. Download `lumra-<version>-x64.zip` from [Releases](https://github.com/nylla8444/lumra/releases/latest) and extract it.
-2. Double-click **Install.cmd**. It installs for you only and needs no administrator.
+1. Download `lumra-setup-<version>.exe` from [Releases](https://github.com/nylla8444/lumra/releases/latest).
+2. Double-click it and choose **Install**. It installs for you only and needs no administrator.
 
 Windows will probably warn you: the program is new and not signed, because a certificate costs money every year. If you would rather not trust a download, [build it yourself](#build-it-yourself). `SHA256SUMS.txt` beside the downloads has their checksums.
 
-**What the installer changes.** It copies Lumra to `%USERPROFILE%\.config\lumra`, starts it with Windows and adds it to the Start menu. It also does four things you can leave out, by running `Install.cmd` in a terminal with these words behind it:
+**What the installer changes.** It copies Lumra to `%USERPROFILE%\.config\lumra`, starts it with Windows and adds it to the Start menu. It also does four things, and each has a switch in the setup:
 
-| Also does this | Leave it out |
+| Also does this | With the scripts, leave it out with |
 |---|---|
 | sets the wallpaper | `-KeepWallpaper` |
 | turns off Windows' suggestions, ads and silent app installs | `-KeepSuggestions` |
@@ -135,9 +136,11 @@ Windows will probably warn you: the program is new and not signed, because a cer
 
 The old values are written down first.
 
-**To update**, download the new version and run its `Install.cmd`. Your settings and your wallpaper stay.
+**To update**, download the new version and run it. Your settings and your wallpaper stay.
 
-**To remove it**, double-click **Uninstall.cmd** in the same folder. It puts back everything above. Your settings stay in `%USERPROFILE%\.config\lumra`; `Uninstall.cmd -All` removes them too.
+**To remove it**, open Windows' Settings, **Apps, Installed apps**, and choose Lumra. It puts back everything above. Your settings stay in `%USERPROFILE%\.config\lumra`, unless you switch on that they go too.
+
+**Without the window**: `lumra-setup-<version>.exe /S` installs or updates silently, and `/icons` also downloads the icons. Or take `lumra-<version>-x64.zip`, which has the same as scripts: `Install.cmd`, and `Uninstall.cmd`, where `-All` removes your settings too.
 
 ## First steps
 
@@ -176,7 +179,8 @@ A second program makes Windows' sign-in and unlock screen look like that of a Ma
 
 ## Privacy
 
-- Lumra sends nothing over the internet. A web search opens in your browser.
+- Lumra sends nothing about you over the internet. A web search opens in your browser.
+- It goes online for one thing, and only when you ask: **Icons as on a Mac** in Desktop Settings downloads one file from GitHub, the same for everybody. It does not say which apps you have. GitHub sees your address, as with any download.
 - What you copied is only remembered when you switch that on, only in memory, and never written to the disk. It is gone after 8 hours, when Lumra ends, or when you switch it off. What programs mark as private, as password managers do, is left out. A password copied from a program that does not mark it is kept like any other text.
 - The Island reads the title, artist and cover of the song from Windows. They are only kept in memory, and `island.music = false` stops it.
 - Alt+Tab, Windows+Tab and the Windows key need a keyboard hook. It only reacts to those and to the keys used while switching, and never stores a key or passes it on. It also sends one unused key and one empty mouse movement, so that menus stay closed and Windows allows the switch.
@@ -199,5 +203,7 @@ cargo build --release
 ## License and credits
 
 [MIT](LICENSE). The text is set in [Inter](https://github.com/rsms/inter) by The Inter Project Authors, under the SIL Open Font License (`assets/Inter-LICENSE.txt`). Inter is opened by Lumra alone and is not installed in Windows. The wallpapers and symbols are its own. What else is inside is in [THIRD-PARTY.txt](THIRD-PARTY.txt).
+
+The icons that **Icons as on a Mac** downloads are [MacTahoe](https://github.com/vinceliuice/MacTahoe-icon-theme) by vinceliuice, under the GPL-3.0. They are not part of Lumra or its download.
 
 Lumra is not made by Apple or Microsoft and has nothing to do with them. macOS and Mac are trademarks of Apple Inc. Windows is a trademark of Microsoft.

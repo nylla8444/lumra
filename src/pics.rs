@@ -37,6 +37,17 @@ impl Pic {
         Self { w, h, px }
     }
 
+    pub fn square(self) -> Pixels {
+        let (w, h, n) = (self.w as usize, self.h as usize, self.w.max(self.h) as usize);
+        let (x, y) = ((n - w) / 2, (n - h) / 2);
+        let mut data = vec![0; n * n * 4];
+        for (i, p) in self.px.iter().enumerate() {
+            let at = ((i / w + y) * n + i % w + x) * 4;
+            data[at..at + 4].copy_from_slice(&p.to_le_bytes());
+        }
+        Pixels { size: n as u32, data }
+    }
+
     /// Draws it in the middle of `r`, as large as it is or smaller.
     pub fn draw(&self, rt: &ID2D1RenderTarget, r: D2D_RECT_F, round: f32, alpha: f32) -> Result<D2D_RECT_F> {
         let format = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
@@ -231,6 +242,21 @@ pub fn fitted(path: &Path, wide: u32, high: u32) -> Result<Pic> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let d = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        decoded(&f, &d, wide, high)
+    }
+}
+
+pub fn unpacked(data: &[u8], n: u32) -> Result<Pic> {
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let s = f.CreateStream()?;
+        s.InitializeFromMemory(data)?;
+        decoded(&f, &f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?, n, n)
+    }
+}
+
+fn decoded(f: &IWICImagingFactory, d: &IWICBitmapDecoder, wide: u32, high: u32) -> Result<Pic> {
+    unsafe {
         let frame = d.GetFrame(0)?;
         let (mut w, mut h) = (0, 0);
         frame.GetSize(&mut w, &mut h)?;

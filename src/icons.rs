@@ -1,9 +1,10 @@
 //! App icons on matching rounded tiles, shared by the dock and the search window.
 use crate::{
+    adapt,
     app::app,
     apps::{self, Pixels},
     gfx::*,
-    own,
+    own, pack,
     signs::{self, Sign, sign},
     stack, sys,
 };
@@ -38,8 +39,47 @@ pub const LOADED: u32 = WM_APP + 1;
 
 struct Art {
     px: Pixels,
-    pale: bool, // nearly white, so it needs a dark tile to be visible
-    full: bool, // the picture already fills its square, so it needs no tile behind it
+    area: [u32; 4],
+    fit: Fit,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fit {
+    Bare,
+    Whole,
+    Plate([f32; 3]),
+    Lifted,
+    Logo { night: bool },
+}
+
+impl Art {
+    fn new(mut px: Pixels, plates: bool, light: bool, from: From) -> Self {
+        if let Some(a) = adapt::unframe(&px).filter(|_| plates) {
+            px = adapt::cut(&px, a);
+        }
+        let whole = [0, 0, px.size, px.size];
+        if !plates {
+            return Self { px, area: whole, fit: Fit::Bare };
+        }
+        let square = fills_square(&px);
+        let Some(area) = square.then_some(whole).or_else(|| adapt::plate(&px)) else {
+            let night = !light || is_pale(&px);
+            if !light && from != From::Night {
+                adapt::brighten(&mut px);
+            }
+            return Self { px, area: whole, fit: Fit::Logo { night } };
+        };
+        let change = !light && from != From::Night;
+        if change && adapt::lift(&mut px, area) {
+            adapt::brighten(&mut px);
+            return Self { px, area, fit: Fit::Lifted };
+        }
+        if change && from == From::Pack {
+            let _ = adapt::swap(&mut px, area) || adapt::dim(&mut px, area);
+        }
+        let fit = if square { Fit::Whole } else { Fit::Plate(adapt::rim(&px, area).unwrap_or(adapt::back(light).0)) };
+        Self { px, area, fit }
+    }
 }
 
 pub struct Icons {
@@ -54,7 +94,16 @@ struct Tile {
     pic: Option<Sprite>,
 }
 
-type Job = (isize, String, i32);
+type Job = (isize, String, i32, Option<pack::Found>);
+type Done = (String, i32, Option<Pixels>, From);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum From {
+    App,
+    Pack,
+    Fixed,
+    Night,
+}
 
 /// Icons come from disk, so one thread asks for them and posts the result to the window that wants it.
 fn loader() -> &'static Sender<Job> {
@@ -65,7 +114,7 @@ fn loader() -> &'static Sender<Job> {
             let mut helper: Option<Helper> = None;
             loop {
                 let next = if helper.is_some() { jobs.recv_timeout(Duration::from_secs(1)) } else { jobs.recv().map_err(Into::into) };
-                let (to, id, px) = match next {
+                let (to, id, px, found) = match next {
                     Ok(j) => j,
                     Err(RecvTimeoutError::Timeout) => {
                         helper = None;
@@ -73,18 +122,20 @@ fn loader() -> &'static Sender<Job> {
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
-                let mut pic = None;
-                for _ in 0..2 {
-                    // A broken icon handler can only take the helper down. Try once more with a new one.
-                    match helper.take().map_or_else(Helper::start, Ok).and_then(|mut h| h.ask(&id, px).map(|p| (h, p))) {
-                        Ok((h, p)) => {
-                            (helper, pic) = (Some(h), p);
-                            break;
+                let mut ask = |what: &str| {
+                    for _ in 0..2 {
+                        // A broken icon handler can only take the helper down. Try once more with a new one.
+                        if let Ok((h, p)) = helper.take().map_or_else(Helper::start, Ok).and_then(|mut h| h.ask(what, px).map(|p| (h, p))) {
+                            helper = Some(h);
+                            return p;
                         }
-                        Err(_) => continue,
                     }
-                }
-                let r = Box::into_raw(Box::new((id, px, pic)));
+                    None
+                };
+                let drawn = found.and_then(|f| Some((ask(&format!("{}{}", pack::FILE, f.path.display()))?, f.kind)));
+                let (pic, from) = drawn.map_or_else(|| (ask(&id), From::App), |(p, f)| (Some(p), f));
+                let done: Done = (id, px, pic, from);
+                let r = Box::into_raw(Box::new(done));
                 if unsafe { PostMessageW(Some(HWND(to as *mut _)), LOADED, WPARAM(0), LPARAM(r as isize)) }.is_err() {
                     drop(unsafe { Box::from_raw(r) });
                 }
@@ -96,10 +147,11 @@ fn loader() -> &'static Sender<Job> {
 
 /// Asks for a plain icon without a tile. It comes with a LOADED message, for `plain`.
 pub fn want_plain(owner: HWND, id: &str, px: i32) {
-    let _ = loader().send((owner.0 as isize, id.into(), px));
+    let _ = loader().send((owner.0 as isize, id.into(), px, None));
 }
 pub fn plain(l: LPARAM) -> (String, i32, Option<Pixels>) {
-    *unsafe { Box::from_raw(l.0 as *mut _) }
+    let (id, px, pic, _) = *unsafe { Box::from_raw(l.0 as *mut Done) };
+    (id, px, pic)
 }
 
 /// Windows' icon code keeps some 50 MB after reading many icons and never returns it. So it runs in a second,
@@ -140,7 +192,11 @@ pub fn serve() {
     for line in io::stdin().lines().map_while(|l| l.ok()) {
         let Some((px, id)) = line.split_once(' ') else { continue };
         let px = px.parse().unwrap_or(64);
-        let sent = match apps::icon(id, px).map(|p| shrink(p, px)) {
+        let pic = match id.strip_prefix(pack::FILE) {
+            Some(f) => pack::read(f.as_ref(), px as u32),
+            None => apps::icon(id, px),
+        };
+        let sent = match pic.map(|p| shrink(p, px)) {
             Some(p) => out.write_all(&p.size.to_le_bytes()).and_then(|_| out.write_all(&p.data)),
             None => out.write_all(&[0; 4]),
         };
@@ -181,17 +237,17 @@ impl Icons {
         if id.is_empty() || id == APPS || own::by_id(id).is_some() || stack::path(id).is_some() || id == BIN && app().cfg().b("dock.icon_plates", true) {
             t.pic = self.draw(px, id, None).ok();
         } else {
-            let _ = loader().send((self.owner.0 as isize, id.into(), px));
+            let _ = loader().send((self.owner.0 as isize, id.into(), px, pack::find(id)));
         }
     }
 
     /// Takes the picture out of a LOADED message.
     pub fn loaded(&self, l: LPARAM) {
-        let (id, size, px) = *unsafe { Box::from_raw(l.0 as *mut (String, i32, Option<Pixels>)) };
+        let (id, size, px, from) = *unsafe { Box::from_raw(l.0 as *mut Done) };
         // Ignore icons nobody waits for any more, for example after the search window closed.
         let wanted = self.tiles.borrow().get(&id).is_some_and(|t| t.size == size);
         if let (Some(px), true) = (px, wanted) {
-            let art = Art { pale: is_pale(&px), full: fills_square(&px), px };
+            let art = Art::new(px, app().cfg().b("dock.icon_plates", true), app().light(), from);
             if let Ok(pic) = self.draw(size, &id, Some(&art)) {
                 self.tiles.borrow_mut().insert(id, Tile { size, pic: Some(pic) });
             }
@@ -230,7 +286,8 @@ impl Icons {
             }
             if id == APPS {
                 // Our own drawing: a grid of coloured dots.
-                rt.FillGeometry(&shape, &vertical(rt, s, [1.0, 1.0, 1.0], [0.89, 0.90, 0.94])?, None);
+                let (hi, lo) = adapt::back(light);
+                rt.FillGeometry(&shape, &vertical(rt, s, hi, lo)?, None);
                 let cols = [(1.0, 0.27, 0.23), (1.0, 0.62, 0.04), (0.2, 0.78, 0.35), (0.04, 0.52, 1.0), (0.69, 0.32, 0.87), (1.0, 0.8, 0.0), (0.35, 0.78, 0.98), (1.0, 0.22, 0.45), (0.55, 0.55, 0.6)];
                 for (i, c) in cols.iter().enumerate() {
                     let (cx, cy, q) = (s * (0.27 + 0.23 * (i % 3) as f32), s * (0.27 + 0.23 * (i / 3) as f32), s * 0.082);
@@ -241,10 +298,12 @@ impl Icons {
                 return edge(rt, s, light);
             }
             if id == own::SETTINGS.id {
-                rt.FillGeometry(&shape, &vertical(rt, s, [0.72, 0.73, 0.76], [0.45, 0.46, 0.50])?, None);
+                let (hi, lo) = if light { ([0.72, 0.73, 0.76], [0.45, 0.46, 0.50]) } else { adapt::back(light) };
+                rt.FillGeometry(&shape, &vertical(rt, s, hi, lo)?, None);
                 let all = |d: f32| rect(0.0, d, s, s + d);
+                let ink = if light { rgba(1.0, 1.0, 1.0, 1.0) } else { rgba(0.74, 0.75, 0.79, 1.0) };
                 sign(rt, Sign::Gear, all(s * 0.02), s * 0.66, &brush(rt, rgba(0.0, 0.0, 0.0, 0.22))?)?;
-                sign(rt, Sign::Gear, all(0.0), s * 0.66, &brush(rt, rgba(1.0, 1.0, 1.0, 1.0))?)?;
+                sign(rt, Sign::Gear, all(0.0), s * 0.66, &brush(rt, ink)?)?;
                 return edge(rt, s, light);
             }
             if id == own::ACTIVITY.id {
@@ -262,7 +321,7 @@ impl Icons {
                 return edge(rt, s, light);
             }
             if id == own::PREVIEW.id {
-                preview(rt, &shape, s)?;
+                preview(rt, &shape, s, light)?;
                 return edge(rt, s, light);
             }
             if id == own::FILES.id {
@@ -272,46 +331,70 @@ impl Icons {
                 rt.FillGeometry(&shape, &brush(rt, app().ink(0.12))?, None); // still loading
                 return Ok(());
             };
-            let n = p.px.size;
-            let format = |alpha| D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: alpha }, dpiX: 96.0, dpiY: 96.0 };
-            let bitmap = |px: &[u8]| rt.CreateBitmap(D2D_SIZE_U { width: n, height: n }, Some(px.as_ptr() as *const _), n * 4, &format(D2D1_ALPHA_MODE_PREMULTIPLIED));
-            let bmp = &bitmap(&p.px.data)?;
-            let draw = |b: &ID2D1Bitmap, i: f32, down: f32, a: f32| rt.DrawBitmap(b, Some(&rect(i, i + down, s - i, s - i + down)), a, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
-            if !plates {
-                draw(bmp, 0.0, 0.0, 1.0);
-            } else if p.full {
-                let k = s / n as f32;
-                let b = rt.CreateBitmapBrush(bmp, None, None)?;
-                b.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-                b.SetTransform(&Matrix3x2::scale(k, k));
-                rt.FillGeometry(&shape, &b, None);
-                edge(rt, s, light)?;
-            } else {
-                let (hi, lo) = if p.pale { ([0.27, 0.27, 0.29], [0.10, 0.10, 0.115]) } else { ([1.0, 1.0, 1.0], [0.89, 0.90, 0.94]) };
-                rt.FillGeometry(&shape, &vertical(rt, s, hi, lo)?, None);
-                // The logo lies on the tile as a layer of its own, so it casts a small soft shadow.
-                let dark: Vec<u8> = p.px.data.chunks_exact(4).flat_map(|c| [0, 0, 0, c[3]]).collect();
-                let dark = bitmap(&dark)?;
-                for (d, a) in [(0.010, 0.10), (0.022, 0.08), (0.036, 0.05)] {
-                    draw(&dark, s * 0.14, s * d, a);
-                }
-                draw(bmp, s * 0.14, 0.0, 1.0);
-                edge(rt, s, light)?;
-            }
+            fitted(rt, p, s, light)
         }
-        Ok(())
     }
 }
 
+fn fitted(rt: &ID2D1RenderTarget, p: &Art, s: f32, light: bool) -> Result<()> {
+    let n = p.px.size;
+    let shape = squircle(rt, s, 0.5)?;
+    let format = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
+    let [l, t, r, b] = p.area.map(|v| v as f32);
+    unsafe {
+        let bitmap = |px: &[u8]| rt.CreateBitmap(D2D_SIZE_U { width: n, height: n }, Some(px.as_ptr() as *const _), n * 4, &format);
+        let bmp = &bitmap(&p.px.data)?;
+        let draw = |b: &ID2D1Bitmap, i: f32, down: f32, a: f32| {
+            let k = (s - 2.0 * i) / (r - l);
+            let (x, y) = (i - l * k, i - t * k + down);
+            rt.DrawBitmap(b, Some(&rect(x, y, x + n as f32 * k, y + n as f32 * k)), a, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None)
+        };
+        let cover = |i: f32| -> Result<()> {
+            let (kx, ky) = (s / (r - l - 2.0 * i), s / (b - t - 2.0 * i));
+            let with = rt.CreateBitmapBrush(bmp, None, None)?;
+            with.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            with.SetTransform(&Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: ky, M31: -(l + i) * kx, M32: -(t + i) * ky });
+            rt.FillGeometry(&shape, &with, None);
+            Ok(())
+        };
+        let logo = |night: bool, i: f32| -> Result<()> {
+            let (hi, lo) = if night && light { ([0.27, 0.27, 0.29], [0.10, 0.10, 0.115]) } else { adapt::back(!night) };
+            rt.FillGeometry(&shape, &vertical(rt, s, hi, lo)?, None);
+            let dark: Vec<u8> = p.px.data.chunks_exact(4).flat_map(|c| [0, 0, 0, c[3]]).collect();
+            let dark = bitmap(&dark)?;
+            for (d, a) in [(0.010, 0.10), (0.022, 0.08), (0.036, 0.05)] {
+                draw(&dark, i, s * d, a);
+            }
+            draw(bmp, i, 0.0, 1.0);
+            Ok(())
+        };
+        match p.fit {
+            Fit::Bare => {
+                draw(bmp, 0.0, 0.0, 1.0);
+                return Ok(());
+            }
+            Fit::Whole => cover(0.0)?,
+            Fit::Plate(c) => {
+                rt.FillGeometry(&shape, &brush(rt, rgba(c[2], c[1], c[0], 1.0))?, None);
+                cover((r - l) * 0.012)?;
+            }
+            Fit::Lifted => logo(true, 0.0)?,
+            Fit::Logo { night } => logo(night, s * 0.14)?,
+        }
+    }
+    edge(rt, s, light)
+}
+
 /// The icon of Preview: a picture of hills, and a magnifying glass on it.
-fn preview(rt: &ID2D1RenderTarget, shape: &ID2D1PathGeometry, s: f32) -> Result<()> {
+fn preview(rt: &ID2D1RenderTarget, shape: &ID2D1PathGeometry, s: f32, light: bool) -> Result<()> {
     let at = |x: f32, y: f32| Vector2 { X: x * s, Y: y * s };
     let solid = |c: [f32; 3], a: f32| brush(rt, rgba(c[0], c[1], c[2], a));
     let disc = |x: f32, y: f32, r: f32| D2D1_ELLIPSE { point: at(x, y), radiusX: r * s, radiusY: r * s };
     let stop = |p: f32, c: [f32; 3], a: f32| D2D1_GRADIENT_STOP { position: p, color: rgba(c[0], c[1], c[2], a) };
     let over = |from: f32, to: f32, a: [f32; 3], b: [f32; 3]| gradient(rt, &[stop(0.0, a, 1.0), stop(1.0, b, 1.0)], (0.0, from * s), (0.0, to * s));
     unsafe {
-        rt.FillGeometry(shape, &vertical(rt, s, [1.0, 1.0, 1.0], [0.88, 0.90, 0.94])?, None);
+        let (hi, lo) = adapt::back(light);
+        rt.FillGeometry(shape, &vertical(rt, s, hi, lo)?, None);
         // the picture
         let frame = |i: f32, d: f32| D2D1_ROUNDED_RECT { rect: rect((0.13 - i) * s, (0.17 - i + d) * s, (0.87 + i) * s, (0.75 + i + d) * s), radiusX: (0.07 + i) * s, radiusY: (0.07 + i) * s };
         for (i, a) in [(0.022, 0.05), (0.012, 0.08), (0.004, 0.12)] {
@@ -355,7 +438,8 @@ fn files(rt: &ID2D1RenderTarget, shape: &ID2D1PathGeometry, s: f32, light: bool)
     let sheet = |l: f32, t: f32, r: f32| D2D1_ROUNDED_RECT { rect: rect(l * s, t * s, r * s, 0.74 * s), radiusX: 0.045 * s, radiusY: 0.045 * s };
     use signs::To::*;
     unsafe {
-        rt.FillGeometry(shape, &vertical(rt, s, [0.33, 0.40, 0.98], [0.10, 0.12, 0.52])?, None);
+        let (hi, lo) = if light { ([0.33, 0.40, 0.98], [0.10, 0.12, 0.52]) } else { ([0.15, 0.17, 0.36], [0.05, 0.05, 0.12]) };
+        rt.FillGeometry(shape, &vertical(rt, s, hi, lo)?, None);
         rt.FillRoundedRectangle(&sheet(0.27, 0.19, 0.73), &over(0.19, 0.60, ([0.66, 0.78, 1.0], 1.0), ([0.42, 0.52, 0.98], 1.0))?);
         rt.FillRoundedRectangle(&sheet(0.22, 0.29, 0.78), &brush(rt, rgba(0.03, 0.05, 0.30, 0.20))?);
         rt.FillRoundedRectangle(&sheet(0.22, 0.30, 0.78), &over(0.30, 0.66, ([1.0; 3], 1.0), ([0.80, 0.86, 1.0], 1.0))?);
@@ -376,7 +460,7 @@ fn files(rt: &ID2D1RenderTarget, shape: &ID2D1PathGeometry, s: f32, light: bool)
 
 /// The outline of an icon in macOS 27: the corners take a quarter of the width and bend softly into the sides.
 /// `i` is how far it lies inside the square.
-fn squircle(rt: &ID2D1RenderTarget, s: f32, i: f32) -> Result<ID2D1PathGeometry> {
+pub fn squircle(rt: &ID2D1RenderTarget, s: f32, i: f32) -> Result<ID2D1PathGeometry> {
     let n = s - 2.0 * i;
     let r = 0.245 * n;
     // One corner as three curves, measured from the corner in parts of its radius: along one side, then along the other.
@@ -406,13 +490,14 @@ fn squircle(rt: &ID2D1RenderTarget, s: f32, i: f32) -> Result<ID2D1PathGeometry>
 
 /// A bell on a grey tile, for something without an icon of its own.
 pub fn bell(rt: &ID2D1RenderTarget, g: &Gfx, s: f32, light: bool) -> Result<()> {
-    unsafe { rt.FillGeometry(&squircle(rt, s, 0.5)?, &vertical(rt, s, [0.72, 0.73, 0.76], [0.45, 0.46, 0.50])?, None) };
+    let (hi, lo) = if light { ([0.72, 0.73, 0.76], [0.45, 0.46, 0.50]) } else { adapt::back(light) };
+    unsafe { rt.FillGeometry(&squircle(rt, s, 0.5)?, &vertical(rt, s, hi, lo)?, None) };
     text(rt, &g.icon_font(s * 0.5)?, "\u{EA8F}", rect(0.0, 0.0, s, s), &brush(rt, rgba(1.0, 1.0, 1.0, 1.0))?, Align::Center);
     edge(rt, s, light)
 }
 
 /// Light along the top and the bottom edge and a thin dark outline, so a tile reads as a piece of glass.
-fn edge(rt: &ID2D1RenderTarget, s: f32, light: bool) -> Result<()> {
+pub fn edge(rt: &ID2D1RenderTarget, s: f32, light: bool) -> Result<()> {
     unsafe {
         for (i, a) in [(1.0, 1.0), (1.9, 0.45), (2.8, 0.18)] {
             let b = whites(rt, &[(0.0, 0.85 * a), (0.22, 0.30 * a), (0.70, 0.12 * a), (1.0, 0.60 * a)], (0.0, 0.0), (0.0, s))?;
@@ -423,7 +508,7 @@ fn edge(rt: &ID2D1RenderTarget, s: f32, light: bool) -> Result<()> {
     Ok(())
 }
 
-fn vertical(rt: &ID2D1RenderTarget, s: f32, a: [f32; 3], b: [f32; 3]) -> Result<ID2D1LinearGradientBrush> {
+pub fn vertical(rt: &ID2D1RenderTarget, s: f32, a: [f32; 3], b: [f32; 3]) -> Result<ID2D1LinearGradientBrush> {
     let stop = |p: f32, c: [f32; 3]| D2D1_GRADIENT_STOP { position: p, color: rgba(c[0], c[1], c[2], 1.0) };
     gradient(rt, &[stop(0.0, a), stop(1.0, b)], (0.0, 0.0), (0.0, s))
 }
@@ -492,11 +577,13 @@ mod tests {
     /// in the dock.
     #[test]
     fn our_programs_have_icons() {
-        drawn("preview", |rt, s| preview(rt, &squircle(rt, s, 0.5)?, s).and_then(|_| edge(rt, s, true)));
-        drawn("files", |rt, s| files(rt, &squircle(rt, s, 0.5)?, s, true));
+        for (light, end) in [(true, ""), (false, "-dark")] {
+            shown(&format!("preview{end}"), |rt, s| preview(rt, &squircle(rt, s, 0.5)?, s, light).and_then(|_| edge(rt, s, light)));
+            shown(&format!("files{end}"), |rt, s| files(rt, &squircle(rt, s, 0.5)?, s, light));
+        }
     }
 
-    fn drawn(name: &str, draw: impl Fn(&ID2D1RenderTarget, f32) -> Result<()>) {
+    fn shown(name: &str, draw: impl Fn(&ID2D1RenderTarget, f32) -> Result<()>) {
         let g = Gfx::new().unwrap();
         let pic = g
             .sprite(700, 440, |rt| unsafe {

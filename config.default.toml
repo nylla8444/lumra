@@ -6,6 +6,9 @@ glass = 0.35            # 0 = clear glass, 1 = strongly tinted glass
 corner = 20             # corner roundness of the dock, menus and search box
 font = "Inter"          # Inter (comes with Lumra, close to Apple's font) or the name of any installed font
 
+[icons]
+mac = false             # icons as on a Mac for the apps that have one. The switch in Desktop Settings > Appearance downloads them from GitHub first. Your own go into the folder icons beside this file
+
 [bar]
 enabled = true
 height = 28
@@ -38,7 +41,7 @@ size = 40               # icon size
 magnify = 1.5           # icon growth under the mouse, 1 = off
 gap = 6                 # space between the dock and the edge of the screen
 minimize = "genie"      # how windows go into the dock: genie (they bend, as on a Mac) or scale (Windows' own way, they shrink)
-icon_plates = true      # put every icon on a matching rounded tile
+icon_plates = true      # put every icon on a matching rounded tile, white in light mode and dark in dark mode
 autohide = false        # true = slide away when not used, back when the mouse rests at that edge
 autohide_delay = 100    # how long the mouse rests there first, in milliseconds
 background = true       # a grey dot under apps that go on running after their last window closed
