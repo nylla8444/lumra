@@ -182,6 +182,46 @@ pub fn activate(h: HWND) {
     activate_now(h)
 }
 
+/// Brings all these windows of an app to the front, as they lie on each other now. Minimised ones stay in the dock,
+/// unless there is nothing else. Returns those that come, for `gather`.
+pub fn activate_all(wins: &[HWND]) -> Vec<HWND> {
+    let up = upper(&windows(), wins, |h| unsafe { IsIconic(h) }.as_bool());
+    if let Some(&first) = up.first().or(wins.first()) {
+        activate(first);
+    }
+    up
+}
+
+/// Puts the other windows right below the first one, once that is in front: Windows takes a moment for it. Returns
+/// whether there is nothing left to do. To be asked again until then.
+pub fn gather(up: &[HWND]) -> bool {
+    let Some((&first, rest)) = up.split_first() else { return true };
+    let flat = |h: &HWND| !WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(*h, GWL_EXSTYLE) } as u32).contains(WS_EX_TOPMOST);
+    match behind(&windows().into_iter().filter(flat).collect::<Vec<_>>(), first, rest) {
+        None => false,
+        Some(true) => true,
+        Some(false) => {
+            // Only a program in front may put windows on top, but anyone may put one right below another. From the back, so the order stays.
+            for &h in rest.iter().rev() {
+                unsafe {
+                    let _ = SetWindowPos(h, Some(first), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Whether `rest` lies right behind `first`. `None` while that is not in front. `all` is every window from the front to the back.
+fn behind(all: &[HWND], first: HWND, rest: &[HWND]) -> Option<bool> {
+    (all.first() == Some(&first)).then(|| all[1..].starts_with(rest))
+}
+
+/// Those of `wins` that are not small, from the front to the back. `all` is every window in that order.
+fn upper(all: &[HWND], wins: &[HWND], small: impl Fn(HWND) -> bool) -> Vec<HWND> {
+    all.iter().copied().filter(|h| wins.contains(h) && !small(*h)).collect()
+}
+
 /// The same without the way out of the dock, for Alt+Tab.
 pub fn activate_now(h: HWND) {
     unsafe {
@@ -316,6 +356,19 @@ pub fn run(exe: &str, args: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_comes_with_the_windows_that_are_not_small() {
+        let w = |v: &[isize]| v.iter().map(|n| HWND(*n as *mut _)).collect::<Vec<_>>();
+        let small = |h: HWND| h.0 as isize == 4;
+        assert_eq!(upper(&w(&[9, 3, 8, 1, 4, 2]), &w(&[1, 2, 3, 4]), small), w(&[3, 1, 2]), "from the front to the back");
+        assert_eq!(upper(&w(&[9, 4]), &w(&[4]), small), w(&[]), "then the first one comes out of the dock");
+        let at = |all: &[isize]| behind(&w(all), w(&[3])[0], &w(&[1, 2]));
+        assert_eq!(at(&[9, 3, 8, 1, 2]), None, "not in front yet");
+        assert_eq!(at(&[3, 9, 8, 1, 2]), Some(false));
+        assert_eq!(at(&[3, 1, 9, 2]), Some(false), "one is left behind");
+        assert_eq!(at(&[3, 1, 2, 9]), Some(true));
+    }
 
     #[test]
     fn a_refused_window_gets_the_buttons_of_its_title_bar() {

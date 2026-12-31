@@ -40,6 +40,7 @@ use windows_numerics::Vector2;
 const STEP: u32 = WM_APP + 2; // the next screen refresh, see pace.rs
 const LINGER: usize = 1;
 const LOOK: usize = 2;
+const GATHER: usize = 3;
 const ESCAPE: i32 = 1; // the Escape key, ours only while an icon is dragged
 
 #[derive(Clone)]
@@ -66,6 +67,7 @@ pub struct Dock {
     real: Cell<bool>,    // moved by a person, not by a test
     waking: Cell<bool>,  // the mouse rests at the edge of the screen
     linger: Cell<bool>,  // stays a moment after the mouse left
+    coming: RefCell<(Vec<HWND>, u32)>, // windows of an app on their way to the front, and how often to look after them
     held: Cell<bool>,    // its own menu is open
     grow: Cell<f32>,     // 0 = resting, 1 = fully magnified
     shown: Cell<f32>,    // 1 = on screen, 0 = slid away
@@ -511,6 +513,7 @@ impl Dock {
             real: Default::default(),
             waking: Default::default(),
             linger: Default::default(),
+            coming: Default::default(),
             held: Default::default(),
             grow: Default::default(),
             shown: Cell::new(1.0),
@@ -1324,8 +1327,11 @@ impl Dock {
             _ if id == APPS => crate::show_apps(),
             _ if id == BIN => apps::open("shell:RecycleBinFolder"),
             Some(_) if wins.len() == 1 => if unsafe { IsIconic(front) }.as_bool() { apps::activate(front) } else { apps::minimise(front) },
-            Some(_) => apps::activate(wins[wins.len() - 1]), // go through the app's windows one by one
-            None if !wins.is_empty() => apps::activate(wins[0]),
+            Some(_) => { let _ = self.context(i); } // it is in front already, so its windows are there to choose from
+            None if !wins.is_empty() => {
+                *self.coming.borrow_mut() = (apps::activate_all(&wins), 30);
+                unsafe { SetTimer(Some(self.hwnd), GATHER, 15, None) };
+            }
             None => {
                 apps::open(&id);
             }
@@ -1595,6 +1601,17 @@ impl Win for Dock {
             STEP => {
                 self.step();
                 self.pace.done();
+            }
+            WM_TIMER if w.0 == GATHER => {
+                let (up, left) = self.coming.take();
+                let done = left == 0 || apps::gather(&up);
+                if !done {
+                    *self.coming.borrow_mut() = (up, left - 1);
+                } else {
+                    unsafe {
+                        let _ = KillTimer(Some(h), GATHER);
+                    }
+                }
             }
             WM_TIMER if w.0 == LOOK => {
                 unsafe {
