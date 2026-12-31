@@ -137,7 +137,7 @@ The old values are written down first.
 
 **To update**, download the new version and run its `Install.cmd`. Your settings and your wallpaper stay.
 
-**To remove it**, double-click **Uninstall.cmd** in the same folder. It puts back everything above. Your settings stay in `%USERPROFILE%\.config\lumra`; `Uninstall.cmd -All` removes them too.
+**To remove it**, open **⌘, Desktop Settings, Lumra** and choose **Uninstall...**. It puts back everything above. Your settings stay in `%USERPROFILE%\.config\lumra`; **Delete All...** removes them too. `Uninstall.cmd` and `Uninstall.cmd -All` in the folder of the download do the same.
 
 ## First steps
 

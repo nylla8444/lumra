@@ -15,6 +15,7 @@ The scripts in `tools` test the running program. Quit Lumra before you run them.
 - `test-preview` opens pictures and PDFs that it makes itself.
 - `test-tray` tries the icons of other programs and only runs in a virtual machine.
 - `test-welcome` checks that the welcome window comes once after installing and after an update. A copy under test only shows it when `welcome.txt` is in its settings folder.
+- `test-leave` presses the buttons on the Lumra page of the settings. A copy under test only writes down that it would uninstall.
 - `test-badges` counts made-up notifications on dock icons, and `test-windows` clicks on an app with three windows.
 - `test-banners` shows banners for made-up notifications, and its copy only writes down when it would hide Windows' own.
 - `test-hush` does that for real, next to real notifications, and `test-sound.sh` takes the sound card away and brings it back; both only run in a virtual machine.
@@ -31,7 +32,7 @@ The scripts in `tools` test the running program. Quit Lumra before you run them.
 - `lock-screen.ps1` turns the widgets and tips on the lock screen off or back on (`-Undo`), and as an administrator also the blur behind the password box (`-ClearSignIn`).
 - `startup.ps1` shows how long after signing in Lumra was ready.
 - `test-smooth` measures how evenly the dock follows the mouse, and `test-memory` what stays in memory after using the app grid.
-- `test-start-menu.ps1` checks the Start menu entry (run it in a normal terminal), `test-install.ps1` checks that uninstalling restores every setting, and `measure.ps1` measures memory and CPU.
+- `test-start-menu.ps1` checks the Start menu entry (run it in a normal terminal), `test-install.ps1` checks that uninstalling restores every setting (with `-Own`, by the copy that the installer leaves on the PC), and `measure.ps1` measures memory and CPU.
 
 The scripts that need a virtual machine use the one of the [sign-in page](../signin/README.md#testing), with the folders and names it had on the PC where this was written.
 

@@ -59,6 +59,7 @@ const VERSION: &str = "0.2.3";
 const NEWS: &[Line] = &[
     line(Sign::Badge, RED, "Badges on Dock icons", "A red number shows how many notifications came since you last opened the app. Settings > Dock turns it off.", Tag::New),
     line(Sign::Again, VIOLET, "This window", "It greets you after installing, and tells what changed after each update.", Tag::New),
+    line(Sign::Apps, GREY, "Uninstall from Settings", "Desktop Settings > Lumra shows your version and removes Lumra, without the download.", Tag::New),
     line(Sign::Windows, BLUE, "One click for all windows", "A click on a Dock icon brings all windows of the app to the front, not one after the other.", Tag::Fixed),
     line(Sign::Grid, GREEN, "Desktop icons stay in place", "They no longer jump to the left when you turn hiding of the Dock on or off.", Tag::Fixed),
 ];

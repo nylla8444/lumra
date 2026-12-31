@@ -6,6 +6,7 @@ The version is in `Cargo.toml` and `signin/Cargo.toml`, and a release has the ta
 
 - **Badges on Dock icons:** a red number shows how many notifications of an app came since you last had it in front. Settings > Dock switches it off.
 - **A welcome window** after installing, and a list of what is new after each update.
+- **Desktop Settings > Lumra** shows the version, what is new, and uninstalls. The download is no longer needed for that. Uninstalling also removes `badges.txt` and `welcome.txt`.
 - One click on a Dock icon brings all windows of the app to the front. A click on the app in front lists its windows.
 - The icons on the desktop stay in place when hiding of the Dock is switched, with the Dock at the bottom.
 

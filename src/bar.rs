@@ -2,7 +2,7 @@
 use crate::{
     app::app,
     appbar, apps,
-    ask::{Ask, Question},
+    ask::{self, Question},
     center::Center,
     control::Control,
     extras::Extras,
@@ -408,21 +408,14 @@ pub fn win_combo(key: u8) -> Result<()> {
 
 /// Asks before the PC restarts or shuts down.
 pub fn ask(restart: bool) -> Result<()> {
-    let a = app();
-    let w = match a.ask.get() {
-        Some(w) => w,
-        None => {
-            let w = Ask::new(&a.compose)?;
-            a.ask.get_or_init(|| w)
-        }
-    };
     let (glyph, what, yes, args) = if restart { ("\u{E72C}", "restart", "Restart", "/r /t 0") } else { ("\u{E7E8}", "shut down", "Shut Down", "/s /t 0") };
-    w.show(Question {
+    ask::show(Question {
         glyph,
         title: format!("Are you sure you want to {what} your computer now?"),
         text: "All open apps will be closed. Save your work first.".into(),
         yes: yes.into(),
         act: Rc::new(move || shutdown(args)),
+        careful: false,
     })
 }
 

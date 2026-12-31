@@ -35,6 +35,7 @@ mod hush;
 mod icons;
 mod island;
 mod curtain;
+mod leave;
 mod lock;
 mod media;
 mod menu;

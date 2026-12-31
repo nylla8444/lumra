@@ -82,3 +82,14 @@ function Stop-Shell {
         for ($i = 0; $i -lt 30 -and (Get-Process lumra -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
     }
 }
+# Ends Lumra and all its windows for uninstalling, and tells whether that worked. Files goes on until it has copied everything.
+function Stop-All {
+    if (-not (Get-Process lumra -ErrorAction SilentlyContinue)) { return $true }
+    if (Test-Path $Exe) { & $Exe quit }
+    for ($i = 0; $i -lt 60; $i++) {
+        $p = @(Get-Process lumra -ErrorAction SilentlyContinue); if (-not $p) { return $true }
+        if ($i -eq 10) { foreach ($q in $p) { [void]$q.CloseMainWindow() } }   # a window that was open without the desktop
+        Start-Sleep -Milliseconds 250
+    }
+    $false
+}

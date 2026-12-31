@@ -2,12 +2,13 @@
 use crate::{
     app::app,
     apps,
+    ask::{self, Question},
     cfg::{self, Cfg},
     game,
     gfx::*,
-    lock,
+    icons, leave, lock,
     menu::{At, Item},
-    own::{self, CORNER, Frame, Inside, SETTINGS},
+    own::{self, CORNER, Frame, Inside, SETTINGS, WELCOME},
     side::SIDES,
     signs::{Sign, sign},
     walls::{self, Shots},
@@ -59,6 +60,10 @@ enum Kind {
     Grid,
     /// Programs, chosen from the ones that are running.
     Programs,
+    /// Which version this is, and a button for what is new in it.
+    About,
+    /// A button that uninstalls. With true it deletes the settings too.
+    Leave(&'static str, bool),
 }
 use Kind::*;
 
@@ -103,7 +108,7 @@ fn wait(v: f32) -> String {
 
 const LOOKS: [(&str, &str); 3] = [("auto", "Like Windows"), ("light", "Light"), ("dark", "Dark")];
 
-static PAGES: [Page; 9] = [
+static PAGES: [Page; 10] = [
     Page {
         name: "Appearance",
         sign: Sign::Halves,
@@ -257,6 +262,18 @@ static PAGES: [Page; 9] = [
             ],
         ],
     },
+    Page {
+        name: "Lumra",
+        sign: Sign::Apps,
+        colour: [0.20, 0.60, 0.95],
+        groups: &[
+            &[row("", "", About)],
+            &[
+                Row { key: "", label: "Uninstall Lumra", note: "Windows goes back to how it was. Your settings stay", kind: Leave("Uninstall...", false), needs: "" },
+                Row { key: "", label: "Uninstall and delete my settings", note: "Also your Dock icons, widgets and notes", kind: Leave("Delete All...", true), needs: "" },
+            ],
+        ],
+    },
 ];
 
 const W: f32 = 690.0;
@@ -297,7 +314,7 @@ impl Row {
         match self.kind {
             Looks => 106.0,
             Slide(_) => 54.0,
-            Wall => 98.0,
+            Wall | About => 98.0,
             Grid => 28.0 + LINES as f32 * (SHOT.1 + APART.1) - APART.1,
             _ if self.note.is_empty() => 38.0,
             _ => 54.0,
@@ -328,6 +345,7 @@ fn control(row: &Row, r: &D2D_RECT_F) -> D2D_RECT_F {
         Switch(_) => rect(r.right - 60.0, y - 17.0, r.right - 6.0, y + 17.0),
         Slide(_) => rect(r.right - 14.0 - TRACK - 6.0, r.top + 6.0, r.right - 8.0, r.top + 36.0),
         Wall => rect(r.right - 14.0 - 108.0, r.bottom - 14.0 - 27.0, r.right - 14.0, r.bottom - 14.0),
+        About | Leave(..) => rect(r.right - 14.0 - 108.0, y - 13.5, r.right - 14.0, y + 13.5),
         _ => rect(r.right - 214.0, r.top + 5.0, r.right - 6.0, r.bottom - 5.0),
     }
 }
@@ -435,7 +453,7 @@ impl Settings {
             } else if matches!(row.kind, Grid) {
                 let from = self.first.get() * COLS;
                 v.extend((from..self.walls.borrow().len().min(from + LINES * COLS)).map(|n| (Zone::Shot(n), shot(r, n - from))));
-            } else if on(&c, row.needs) {
+            } else if on(&c, row.needs) && (!matches!(row.kind, Leave(..)) || leave::possible()) {
                 v.push((Zone::Row(i), control(row, r)));
             }
         }
@@ -595,10 +613,29 @@ impl Settings {
                         let chosen = game::names(&app().cfg().s(row.key, ""));
                         self.programs(row.key, game::choices(&chosen), At::Below(self.frame.corner().0 + ((r.right - 236.0) * app().scale) as i32, self.frame.corner().1 + ((r.bottom - 6.0) * app().scale) as i32));
                     }
+                    About => WELCOME.open(crate::welcome::NEW),
+                    Leave(_, all) => self.leave(all),
                     _ => {}
                 }
             }
         }
+    }
+
+    /// Asks, and then uninstalls.
+    fn leave(&self, all: bool) {
+        let (title, text, yes) = if all {
+            ("Uninstall Lumra and delete your settings?", "This also deletes your Dock icons, widgets and notes. It cannot be undone.", "Delete All")
+        } else {
+            ("Uninstall Lumra?", "The taskbar and Windows' own settings come back as they were. Your Lumra settings stay on this PC.", "Uninstall")
+        };
+        let act = Rc::new(move || match leave::go(all) {
+            Ok(()) => unsafe { PostQuitMessage(0) },
+            Err(e) => {
+                let text = format!("Nothing was changed. {e}");
+                let _ = ask::show(Question { glyph: "\u{E783}", title: "The uninstaller could not start".into(), text, yes: "OK".into(), act: Rc::new(|| ()), careful: false });
+            }
+        });
+        let _ = ask::show(Question { glyph: "\u{E74D}", title: title.into(), text: text.into(), yes: yes.into(), act, careful: true });
     }
 
     fn key(self: &Rc<Self>, k: VIRTUAL_KEY) -> bool {
@@ -702,7 +739,7 @@ impl Settings {
                 if !boxes.iter().any(|b| b.top == r.top) {
                     rt.FillRectangle(&big(rect(r.left + 14.0, r.top - 0.4, r.right - 14.0, r.top + 0.4)), &line);
                 }
-                let live = on(&c, row.needs);
+                let live = on(&c, row.needs) && (!matches!(row.kind, Leave(..)) || leave::possible());
                 let (ink, soft) = (if live { &ink } else { &off }, if live { &soft } else { &off });
                 let y = (r.top + r.bottom) / 2.0;
                 let (l, end) = (r.left + 14.0, r.right - 14.0);
@@ -736,6 +773,29 @@ impl Settings {
                         rt.FillRoundedRectangle(&round(b, 7.0), if hot(Zone::Add) { &off } else { &warm });
                         text(rt, &font(12.0, 500)?, "Add Photo...", big(b), ink, Align::Center);
                         continue;
+                    }
+                    About => {
+                        let (x, y) = ((l * s).round(), ((r.top + 18.0) * s).round());
+                        rt.SetTransform(&windows_numerics::Matrix3x2::translation(x, y));
+                        let drawn = icons::lumra(rt, (62.0 * s).round(), light);
+                        rt.SetTransform(&windows_numerics::Matrix3x2::identity());
+                        drawn?;
+                        let from = l + 62.0 + 16.0;
+                        text(rt, &font(17.0, 700)?, "Lumra", big(rect(from, r.top + 27.0, end, r.top + 49.0)), ink, Align::Left);
+                        text(rt, &font(12.0, 400)?, concat!("Version ", env!("CARGO_PKG_VERSION")), big(rect(from, r.top + 49.0, end, r.top + 68.0)), soft, Align::Left);
+                        let b = control(row, r);
+                        rt.FillRoundedRectangle(&round(b, 7.0), if hot(Zone::Row(i)) { &off } else { &warm });
+                        text(rt, &font(12.0, 500)?, "What's New...", big(b), ink, Align::Center);
+                        continue;
+                    }
+                    Leave(word, _) => {
+                        let b = control(row, r);
+                        rt.FillRoundedRectangle(&round(b, 7.0), if live && hot(Zone::Row(i)) { &off } else { &warm });
+                        let red = brush(rt, if light { rgba(0.80, 0.13, 0.11, 1.0) } else { rgba(1.0, 0.45, 0.41, 1.0) })?;
+                        text(rt, &font(12.0, 500)?, word, big(b), if live { &red } else { ink }, Align::Center);
+                        if !live {
+                            under = "Use Uninstall.cmd in the folder of the download".into();
+                        }
                     }
                     Grid => {
                         let (all, now, from) = (self.walls.borrow(), self.wall.borrow(), self.first.get() * COLS);
@@ -839,6 +899,8 @@ impl Settings {
                     Slide(q) => format!("{}={}", list[i].0.key, number(self.number(i, list[i].0, q))),
                     Pick(u, _) => format!("{}={}", list[i].0.key, c.s(list[i].0.key, u)),
                     Programs => format!("{}={}", list[i].0.key, c.s(list[i].0.key, "")),
+                    About => concat!("about=", env!("CARGO_PKG_VERSION")).into(),
+                    Leave(_, all) => format!("leave={}", if *all { "all" } else { "keep" }),
                     _ => String::new(),
                 },
                 Zone::Shot(n) => {
@@ -851,6 +913,9 @@ impl Settings {
             };
             let at = |v: f32| (v * s) as i32;
             t += &format!("{what} | {} {} {} {}\n", p.0 + at(r.left), p.1 + at(r.top), p.0 + at(r.right), p.1 + at(r.bottom));
+        }
+        if let Some(q) = app().ask.get() {
+            t += &q.describe().lines().map(|l| format!("ask {l}\n")).collect::<String>();
         }
         t
     }
@@ -1023,7 +1088,7 @@ mod tests {
     use super::*;
 
     fn all() -> impl Iterator<Item = &'static Row> {
-        PAGES.iter().flat_map(|p| p.groups).flat_map(|g| g.iter()).filter(|r| !matches!(r.kind, Wall | Grid))
+        PAGES.iter().flat_map(|p| p.groups).flat_map(|g| g.iter()).filter(|r| !matches!(r.kind, Wall | Grid | About | Leave(..)))
     }
 
     #[test]
@@ -1050,7 +1115,7 @@ mod tests {
                 }
                 Looks => assert!(LOOKS.iter().any(|l| l.0 == c.s(r.key, ""))),
                 Programs => assert_eq!(c.s(r.key, "missing"), "", "nothing is slowed before it was chosen"),
-                Wall | Grid => {}
+                Wall | Grid | About | Leave(..) => {}
             }
         }
         let mut keys: Vec<_> = all().map(|r| r.key).collect();
@@ -1072,6 +1137,20 @@ mod tests {
         }
         let r = rect(SIDE + M, 0.0, W - M, 106.0);
         assert!(look(&r, 0).left > r.left + 80.0 && look(&r, 0).right < look(&r, 1).left && look(&r, 2).right <= r.right);
+    }
+
+    #[test]
+    fn texts_end_before_the_buttons() {
+        let g = Gfx::new().unwrap();
+        let (name, small, on) = (g.font_cut(13.0, 400).unwrap(), g.font_cut(11.0, 400).unwrap(), g.font_cut(12.0, 500).unwrap());
+        for (row, r) in rows(PAGES.len() - 1).0 {
+            let b = control(row, &r);
+            let room = b.left - r.left - 14.0 - 8.0;
+            assert!(text_width(&g, &name, row.label).unwrap() < room && text_width(&g, &small, row.note).unwrap() < room, "{}", row.label);
+            if let Leave(word, _) = row.kind {
+                assert!(text_width(&g, &on, word).unwrap() < b.right - b.left - 10.0, "{word}");
+            }
+        }
     }
 
     #[test]
