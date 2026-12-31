@@ -180,7 +180,7 @@ A second program makes Windows' sign-in and unlock screen look like that of a Ma
 - What you copied is only remembered when you switch that on, only in memory, and never written to the disk. It is gone after 8 hours, when Lumra ends, or when you switch it off. What programs mark as private, as password managers do, is left out. A password copied from a program that does not mark it is kept like any other text.
 - The Island reads the title, artist and cover of the song from Windows. They are only kept in memory, and `island.music = false` stops it.
 - Alt+Tab, Windows+Tab and the Windows key need a keyboard hook. It only reacts to those and to the keys used while switching, and never stores a key or passes it on. It also sends one unused key and one empty mouse movement, so that menus stay closed and Windows allows the switch.
-- Notifications are read only while Notification Center is open and are not saved.
+- Notifications are read while Notification Center is open, and while the badges on the Dock (on at first) or our own banners are on. What they say is never saved. For the badges, Lumra keeps the names of apps and when you last looked at them, in `badges.txt` in the settings folder. `dock.badges = false` stops that and removes the file.
 - The networks nearby are read only while the Wi-Fi list is open and are not saved. Windows only shows them while its Location setting is on, and may mark Lumra there as a program that asked.
 
 ## Build it yourself
