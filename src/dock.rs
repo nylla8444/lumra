@@ -12,6 +12,7 @@ use crate::{
     icons::{self, APPS, BIN, Icons},
     menu::{At, Item},
     pace::Pace,
+    places,
     side::{Floor, SIDES, Side, whole},
     stack::{self, Stack},
     sys, taskbar, trace,
@@ -66,6 +67,7 @@ pub struct Dock {
     inside: Cell<bool>,
     real: Cell<bool>,    // moved by a person, not by a test
     waking: Cell<bool>,  // the mouse rests at the edge of the screen
+    reserved: Cell<Option<Option<(u32, i32)>>>, // the edge and strip that windows leave free, once that is known
     linger: Cell<bool>,  // stays a moment after the mouse left
     coming: RefCell<(Vec<HWND>, u32)>, // windows of an app on their way to the front, and how often to look after them
     held: Cell<bool>,    // its own menu is open
@@ -512,6 +514,7 @@ impl Dock {
             inside: Default::default(),
             real: Default::default(),
             waking: Default::default(),
+            reserved: Default::default(),
             linger: Default::default(),
             coming: Default::default(),
             held: Default::default(),
@@ -586,15 +589,22 @@ impl Dock {
             taskbar::restore();
         }
         if a.trying.get() {
-        } else if self.autohide() {
-            appbar::release(self.hwnd);
         } else {
             let edge = match side {
                 Side::Bottom => ABE_BOTTOM,
                 Side::Left => ABE_LEFT,
                 Side::Right => ABE_RIGHT,
             };
-            appbar::reserve(self.hwnd, edge, self.strip(), a.sw, a.sh);
+            let bar = (!self.autohide()).then(|| (edge, self.strip()));
+            let change = || match bar {
+                Some((edge, strip)) => Some(appbar::reserve(self.hwnd, edge, strip, a.sw, a.sh)),
+                None => {
+                    appbar::release(self.hwnd);
+                    None
+                }
+            };
+            // Not at the start: the icons lie where the taskbar left them room.
+            if self.reserved.replace(Some(bar)).is_some_and(|was| was != bar) { places::keep(change) } else { change(); }
         }
         if !a.trying.get() {
             self.icons.renew();

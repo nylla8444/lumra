@@ -46,6 +46,7 @@ mod pace;
 mod page;
 mod peek;
 mod pics;
+mod places;
 mod preview;
 mod procs;
 mod quiz;
