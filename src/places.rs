@@ -30,6 +30,12 @@ pub fn keep(change: impl FnOnce() -> Option<RECT>) {
             }
         }
         let _ = watch(turn, &noted, &wait);
+        // However it ended: places from this change must not come back with a later one.
+        let mut home = HOME.lock().unwrap();
+        if TURN.load(SeqCst) == turn {
+            *home = None;
+        }
+        drop(home);
         unsafe { CoUninitialize() };
     });
     let ready = note.recv_timeout(Duration::from_millis(400)).is_ok(); // Explorer may hang, the dock must not
@@ -52,14 +58,10 @@ fn watch(turn: u32, noted: &mpsc::Sender<()>, wait: &mpsc::Receiver<Option<RECT>
     };
     *HOME.lock().unwrap() = Some(home.clone());
     let _ = noted.send(());
-    let done = match wait.recv() {
+    match wait.recv() {
         Ok(strip) => settle(turn, &view, &home, strip),
         Err(_) => Ok(()),
-    };
-    if TURN.load(SeqCst) == turn {
-        *HOME.lock().unwrap() = None;
     }
-    done
 }
 
 /// Puts the icons back as often as Windows moves them, until it has left them alone for a second and a half.

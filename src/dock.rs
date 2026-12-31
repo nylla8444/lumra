@@ -603,8 +603,10 @@ impl Dock {
                     None
                 }
             };
-            // Not at the start: the icons lie where the taskbar left them room.
-            if self.reserved.replace(Some(bar)).is_some_and(|was| was != bar) { places::keep(change) } else { change(); }
+            // Not at the start: the icons lie where the taskbar left them room. And not at the sides, where whole columns
+            // of them would lie under the dock: Windows moves all of them over then.
+            let low = |b: Option<(u32, i32)>| b.is_none_or(|b| b.0 == ABE_BOTTOM);
+            if self.reserved.replace(Some(bar)).is_some_and(|was| was != bar && low(was) && low(bar)) { places::keep(change) } else { change(); }
         }
         if !a.trying.get() {
             self.icons.renew();
