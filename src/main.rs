@@ -65,6 +65,7 @@ mod taskbar;
 mod trace;
 mod tray;
 mod walls;
+mod welcome;
 mod widgets;
 mod win;
 
@@ -574,6 +575,7 @@ fn run() -> Result<i32> {
         bind_hotkeys(main);
         a.look.set((a.light(), sys::transparency()));
         relayout();
+        let known = cfg::dir().join("started.txt").exists();
         let _ = std::fs::write(cfg::dir().join("started.txt"), "The time of this file is when the desktop was last ready, for tools/startup.ps1.\n");
         switcher::apply();
         let _ = RegisterShellHookWindow(main);
@@ -584,6 +586,7 @@ fn run() -> Result<i32> {
         game::restore();
         banner::apply();
         full::start();
+        welcome::greet(known);
         SetTimer(Some(main), TICK, 2000, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -655,6 +658,7 @@ fn main() -> Result<()> {
             Some("lock-picture") => return lock::set(), // the same, see lock.rs
             Some("folder-ask") => return stack::choose(), // the same, see stack.rs
             Some("lock-restore") => return lock::restore(),
+            Some("welcome") => return welcome::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
             Some("activity") => return activity::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
             Some("preview") => return preview::run(args.get(1).map(String::as_str)),
             Some("files") => return browse::run(args.get(1).map(Into::into)),
@@ -704,7 +708,7 @@ fn main() -> Result<()> {
                 "quiz-list" => 67,
                 "timer" => 24, // with a number of seconds, 0 stops it
                 "tray-list" => 40,
-                "settings-list" | "activity-list" | "preview-list" | "files-list" => 0, // these go to the window itself, see below
+                "settings-list" | "welcome-list" | "activity-list" | "preview-list" | "files-list" => 0, // these go to the window itself, see below
                 _ => return Ok(()),
             };
             if let Some(o) = own::ALL.iter().find(|o| c.strip_suffix("-list") == Some(o.word)) {

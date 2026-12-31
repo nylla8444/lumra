@@ -440,6 +440,7 @@ fn shutdown(args: &str) {
 fn logo_items() -> Vec<Item> {
     vec![
         Item::new("About This PC", || apps::open("ms-settings:about")),
+        Item::new("What's New in Lumra...", || crate::own::WELCOME.open(crate::welcome::NEW)),
         Item::line(),
         Item::new("System Settings...", || apps::open("ms-settings:")),
         Item::new("App Store...", || apps::open("ms-windows-store:")),
