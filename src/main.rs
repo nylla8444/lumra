@@ -366,6 +366,7 @@ impl win::Win for Main {
             }
             NOTES if w.0 == 1 => banner::heard(*unsafe { Box::from_raw(l.0 as *mut Option<notes::News>) }),
             NOTES if w.0 == 2 => banner::nudge(),
+            NOTES if w.0 == 3 => banner::settled(*unsafe { Box::from_raw(l.0 as *mut [Option<std::time::SystemTime>; 3]) }),
             NOTES => {
                 let v = unsafe { Box::from_raw(l.0 as *mut notes::Answer) };
                 if let Some(c) = a.center.get() {

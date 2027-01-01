@@ -1,7 +1,7 @@
 //! Reads Windows' list of notifications, and removes the ones the user clears. Nothing is stored or sent anywhere.
 //! Windows may take a moment to answer, so every call runs on a thread of its own and answers with a message.
 use crate::{badge, cfg, hush};
-use std::{collections::HashSet, fs, path::PathBuf, time::SystemTime};
+use std::{collections::HashSet, fs, path::PathBuf, time::{Duration, SystemTime}};
 use windows::{
     UI::Notifications::{Management::*, *},
     Win32::{
@@ -112,6 +112,22 @@ pub fn stamp() -> [Option<SystemTime>; 3] {
     ["wpndatabase.db", "wpndatabase.db-wal", "sample-notes.txt"].map(|f| fs::metadata(p.join(f)).and_then(|m| m.modified()).ok())
 }
 
+/// Windows writes to its files when it is asked for the list, until a few milliseconds after its answer. This waits until they
+/// stay the same three times in a row, but not for long: others may make it write too.
+fn settle<T: PartialEq>(look: impl Fn() -> T, wait: impl Fn()) -> T {
+    let (mut last, mut same) = (look(), 0);
+    for _ in 0..20 {
+        wait();
+        let now = look();
+        same = if now == last { same + 1 } else { 0 };
+        last = now;
+        if same == 3 {
+            break;
+        }
+    }
+    last
+}
+
 /// What is on the list now, whose it is and when it came, and the notifications on it that get a banner of ours.
 pub struct News {
     pub ids: HashSet<u32>,
@@ -157,6 +173,10 @@ pub fn news(main: HWND, known: Option<HashSet<u32>>, remove: Vec<u32>, ask: bool
         if PostMessageW(Some(HWND(main as *mut _)), crate::NOTES, WPARAM(1), LPARAM(p as isize)).is_err() {
             drop(Box::from_raw(p));
         }
+        let p = Box::into_raw(Box::new(settle(stamp, || std::thread::sleep(Duration::from_millis(30)))));
+        if PostMessageW(Some(HWND(main as *mut _)), crate::NOTES, WPARAM(3), LPARAM(p as isize)).is_err() {
+            drop(Box::from_raw(p));
+        }
         CoUninitialize();
     });
 }
@@ -165,6 +185,15 @@ pub fn news(main: HWND, known: Option<HashSet<u32>>, remove: Vec<u32>, ask: bool
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn our_own_traces_are_waited_for() {
+        let n = std::cell::Cell::new(0);
+        let wait = || n.set(n.get() + 1);
+        assert_eq!((settle(|| n.get().min(4), wait), n.get()), (4, 7), "three times the same");
+        n.set(0);
+        assert_eq!((settle(|| n.get(), wait), n.get()), (20, 20), "somebody else writes all the time");
+    }
 
     #[test]
     fn only_what_just_came_is_news() {
