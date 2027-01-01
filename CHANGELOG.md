@@ -2,8 +2,11 @@
 
 The version is in `Cargo.toml` and `signin/Cargo.toml`, and a release has the tag `v` and that number. While it begins with 0, settings may still change between versions.
 
-## Next version
+## 0.2.4
 
+- **Updates from Settings:** Desktop Settings > Lumra looks for a newer version and installs it. Lumra goes online only when you click Check Now or Update, or once a day when you switch that on. What it downloads has to match its checksum, and the earlier version comes back when the new one does not start.
+- File Explorer keeps its name. With a folder in the Start menu, such as that of the Windows SDK, it had the name of that folder.
+- The ⌘ menu has Software Update..., and a blue dot beside ⌘ tells when a newer version waits.
 - The Windows key closes Windows' own Start menu when that is open, for example after a full-screen game put itself away. Before, all apps opened beside it.
 
 ## 0.2.3, 1 January 2027

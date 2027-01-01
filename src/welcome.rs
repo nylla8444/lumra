@@ -6,6 +6,7 @@ use crate::{
     icons, lock,
     own::{self, CORNER, Frame, Inside, WELCOME},
     signs::{Sign, sign},
+    update,
     win::*,
 };
 use std::{cell::Cell, fs, path::PathBuf, rc::Rc};
@@ -37,7 +38,6 @@ const BLUE: [f32; 3] = [0.20, 0.60, 0.95];
 const DARK: [f32; 3] = [0.13, 0.13, 0.15];
 const GREY: [f32; 3] = [0.45, 0.46, 0.50];
 const GREEN: [f32; 3] = [0.20, 0.72, 0.36];
-const RED: [f32; 3] = [0.93, 0.26, 0.22];
 const VIOLET: [f32; 3] = [0.40, 0.36, 0.86];
 
 const fn line(sign: Sign, colour: [f32; 3], title: &'static str, text: &'static str, tag: Tag) -> Line {
@@ -55,13 +55,11 @@ const FIRST: &[Line] = &[
 ];
 
 /// What is new in this version. A test makes sure that it is written for each one.
-const VERSION: &str = "0.2.3";
+const VERSION: &str = "0.2.4";
 const NEWS: &[Line] = &[
-    line(Sign::Badge, RED, "Badges on Dock icons", "A red number shows how many notifications came since you last opened the app. Settings > Dock turns it off.", Tag::New),
-    line(Sign::Again, VIOLET, "This window", "It greets you after installing, and tells what changed after each update.", Tag::New),
-    line(Sign::Apps, GREY, "Uninstall from Settings", "Desktop Settings > Lumra shows your version and removes Lumra, without the download.", Tag::New),
-    line(Sign::Windows, BLUE, "One click for all windows", "A click on a Dock icon brings all windows of the app to the front, not one after the other.", Tag::Fixed),
-    line(Sign::Grid, GREEN, "Desktop icons stay in place", "With the Dock at the bottom, they no longer jump to the left when you turn its hiding on or off.", Tag::Fixed),
+    line(Sign::Again, BLUE, "Update from Settings", "Desktop Settings > Lumra looks for a newer version and installs it with one click. Your settings stay.", Tag::New),
+    line(Sign::Badge, VIOLET, "Know when there is one", "Lumra only asks GitHub when you click Check Now, or once a day if you switch that on. A blue dot beside \u{2318} tells.", Tag::New),
+    line(Sign::Windows, GREY, "One menu at a time", "The Windows key closes Windows' own Start menu when that is open. Before, both could be open at once.", Tag::Fixed),
 ];
 
 const W: f32 = 560.0;
@@ -113,10 +111,9 @@ fn paper() -> PathBuf {
 /// Which page this start needs. `last` is the version that was shown before, and `known` tells that Lumra ran here already:
 /// versions before 0.2.3 did not write down what they showed.
 fn due(last: Option<&str>, known: bool, now: &str) -> Option<usize> {
-    let parts = |v: &str| -> Vec<u32> { v.trim().split('.').map(|p| p.parse().unwrap_or(0)).collect() };
     match last {
         Some(l) if l.trim().is_empty() => Some(HELLO),
-        Some(l) => (parts(l) < parts(now)).then_some(NEW),
+        Some(l) => update::older(l, now).then_some(NEW),
         None => Some(if known { NEW } else { HELLO }),
     }
 }

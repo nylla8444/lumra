@@ -65,6 +65,7 @@ mod sys;
 mod taskbar;
 mod trace;
 mod tray;
+mod update;
 mod walls;
 mod welcome;
 mod widgets;
@@ -279,6 +280,7 @@ impl win::Win for Main {
                     return Some(LRESULT(1));
                 }
                 tray::check();
+                update::tick(a.cfg().b("update.check", false));
                 refresh();
                 if let Some(d) = a.dock.get() {
                     d.look_at_bin();
@@ -468,6 +470,10 @@ impl win::Win for Main {
                 15 => { let _ = bar::ask(l.0 == 0); }
                 16 => { let _ = std::fs::write(cfg::dir().join("ask.txt"), a.ask.get().map_or("open=false\n".into(), |q| q.describe())); }
                 stack::FOLDERS => stack::changed(),
+                update::HEARD => {
+                    update::heard();
+                    refresh();
+                }
                 63 => { let _ = std::fs::write(cfg::dir().join("folder.txt"), a.dock.get().and_then(|d| d.stack.get()).map_or("open=false\n".into(), |s| s.describe())); }
                 64 => show_clips(),
                 65 => { let _ = std::fs::write(cfg::dir().join("clips.txt"), clips::describe()); }
@@ -589,6 +595,7 @@ fn run() -> Result<i32> {
         banner::apply();
         full::start();
         welcome::greet(known);
+        update::heard();
         SetTimer(Some(main), TICK, 2000, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -659,6 +666,7 @@ fn main() -> Result<()> {
         match args.first().map(|a| a.as_str()) {
             Some("lock-picture") => return lock::set(), // the same, see lock.rs
             Some("folder-ask") => return stack::choose(), // the same, see stack.rs
+            Some("update-check") => return { update::ask(); Ok(()) }, // the same, see update.rs
             Some("lock-restore") => return lock::restore(),
             Some("welcome") => return welcome::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),
             Some("activity") => return activity::run(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(0)),

@@ -11,6 +11,7 @@ use crate::{
     own::{self, CORNER, Frame, Inside, SETTINGS, WELCOME},
     side::SIDES,
     signs::{Sign, sign},
+    update::{self, State},
     walls::{self, Shots},
     win::*,
 };
@@ -37,6 +38,8 @@ const WALLPAPER: usize = 1;
 pub const DOCK: usize = 2;
 pub const BAR: usize = 3;
 pub const ISLAND: usize = 4;
+pub const LUMRA: usize = 9;
+const NEWS: u32 = WM_APP + 21; // a thread of ours has asked or downloaded something
 
 struct Slide {
     from: f32,
@@ -62,6 +65,8 @@ enum Kind {
     Programs,
     /// Which version this is, and a button for what is new in it.
     About,
+    /// Whether there is a newer version, and a button that looks for it and then installs it.
+    Updates,
     /// A button that uninstalls. With true it deletes the settings too.
     Leave(&'static str, bool),
 }
@@ -269,6 +274,10 @@ static PAGES: [Page; 10] = [
         groups: &[
             &[row("", "", About)],
             &[
+                row("", "", Updates),
+                Row { key: "update.check", label: "Look for updates once a day", note: "Asks GitHub. Nothing is installed until you say so", kind: Switch(false), needs: "" },
+            ],
+            &[
                 Row { key: "", label: "Uninstall Lumra", note: "Windows goes back to how it was. Your settings stay", kind: Leave("Uninstall...", false), needs: "" },
                 Row { key: "", label: "Uninstall and delete my settings", note: "Also your Dock icons, widgets and notes", kind: Leave("Delete All...", true), needs: "" },
             ],
@@ -315,6 +324,7 @@ impl Row {
             Looks => 106.0,
             Slide(_) => 54.0,
             Wall | About => 98.0,
+            Updates => 54.0,
             Grid => 28.0 + LINES as f32 * (SHOT.1 + APART.1) - APART.1,
             _ if self.note.is_empty() => 38.0,
             _ => 54.0,
@@ -345,7 +355,7 @@ fn control(row: &Row, r: &D2D_RECT_F) -> D2D_RECT_F {
         Switch(_) => rect(r.right - 60.0, y - 17.0, r.right - 6.0, y + 17.0),
         Slide(_) => rect(r.right - 14.0 - TRACK - 6.0, r.top + 6.0, r.right - 8.0, r.top + 36.0),
         Wall => rect(r.right - 14.0 - 108.0, r.bottom - 14.0 - 27.0, r.right - 14.0, r.bottom - 14.0),
-        About | Leave(..) => rect(r.right - 14.0 - 108.0, y - 13.5, r.right - 14.0, y + 13.5),
+        About | Updates | Leave(..) => rect(r.right - 14.0 - 108.0, y - 13.5, r.right - 14.0, y + 13.5),
         _ => rect(r.right - 214.0, r.top + 5.0, r.right - 6.0, r.bottom - 5.0),
     }
 }
@@ -438,6 +448,7 @@ struct Settings {
     walls: RefCell<Vec<PathBuf>>, // read when that page is first shown
     wall: RefCell<PathBuf>,       // the one on the desktop
     first: Cell<usize>,           // the first line of pictures that can be seen
+    news: RefCell<State>,         // about a newer version
 }
 
 impl Settings {
@@ -453,6 +464,8 @@ impl Settings {
             } else if matches!(row.kind, Grid) {
                 let from = self.first.get() * COLS;
                 v.extend((from..self.walls.borrow().len().min(from + LINES * COLS)).map(|n| (Zone::Shot(n), shot(r, n - from))));
+            } else if matches!(row.kind, Updates) && word(&self.news.borrow()).is_empty() {
+                continue; // it is busy
             } else if on(&c, row.needs) && (!matches!(row.kind, Leave(..)) || leave::possible()) {
                 v.push((Zone::Row(i), control(row, r)));
             }
@@ -614,11 +627,59 @@ impl Settings {
                         self.programs(row.key, game::choices(&chosen), At::Below(self.frame.corner().0 + ((r.right - 236.0) * app().scale) as i32, self.frame.corner().1 + ((r.bottom - 6.0) * app().scale) as i32));
                     }
                     About => WELCOME.open(crate::welcome::NEW),
+                    Updates => self.update(),
                     Leave(_, all) => self.leave(all),
                     _ => {}
                 }
             }
         }
+    }
+
+    /// The button for updates: looks for one, and with one at hand asks and then installs it.
+    fn update(self: &Rc<Self>) {
+        let now = self.news.borrow().clone();
+        let State::Found(f) = now else { return self.work(State::Asking, |_| update::ask()) };
+        if !update::possible() {
+            return apps::open(update::PAGE);
+        }
+        let list: String = f.changes.iter().map(|c| format!("\u{2022} {c}\n")).collect();
+        let text = format!("{list}{}Lumra closes for a moment. Your settings stay.", if list.is_empty() { "" } else { "\n" });
+        let me = self.clone();
+        let act = Rc::new(move || me.work(State::Loading(0), |seen| update::load(seen)));
+        let _ = ask::show(Question { glyph: "\u{E896}", title: format!("Update to Lumra {}?", f.version), text, yes: "Update".into(), act, careful: false });
+    }
+
+    /// Does something slow on a thread of its own. What it says arrives as NEWS.
+    fn work(&self, first: State, f: impl FnOnce(&mut dyn FnMut(u32)) -> State + Send + 'static) {
+        self.heard(first);
+        let h = self.frame.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let say = |s: State| {
+                let p = Box::into_raw(Box::new(s));
+                if unsafe { PostMessageW(Some(HWND(h as *mut _)), NEWS, WPARAM(0), LPARAM(p as isize)) }.is_err() {
+                    drop(unsafe { Box::from_raw(p) });
+                }
+            };
+            let mut last = 0;
+            let end = f(&mut |n| {
+                if n != std::mem::replace(&mut last, n) {
+                    say(State::Loading(n));
+                }
+            });
+            say(end);
+        });
+    }
+
+    fn heard(&self, s: State) {
+        if let State::Ready(folder, version) = &s {
+            match update::go(folder, version) {
+                Ok(()) => return unsafe { PostQuitMessage(0) },
+                Err(e) => *self.news.borrow_mut() = State::Failed(format!("The update could not start. {e}")),
+            }
+        } else {
+            *self.news.borrow_mut() = s;
+        }
+        let _ = self.render();
     }
 
     /// Asks, and then uninstalls.
@@ -797,6 +858,26 @@ impl Settings {
                             under = "Use Uninstall.cmd in the folder of the download".into();
                         }
                     }
+                    Updates => {
+                        let now = self.news.borrow();
+                        let (head, note) = tells(&now);
+                        text(rt, &name, &head, big(rect(l, y - 18.0, end - 120.0, y + 2.0)), ink, Align::Left);
+                        text(rt, &small, &note, big(rect(l, y + 1.0, end - if word(&now).is_empty() { 0.0 } else { 120.0 }, y + 17.0)), soft, Align::Left);
+                        let b = control(row, r);
+                        if let State::Loading(n) = &*now {
+                            let bar = rect(b.left, y - 2.5, b.right, y + 2.5);
+                            rt.FillRoundedRectangle(&round(bar, 2.5), &off);
+                            rt.FillRoundedRectangle(&round(rect(bar.left, bar.top, bar.left + 5.0 + (bar.right - bar.left - 5.0) * *n as f32 / 100.0, bar.bottom), 2.5), &accent);
+                        } else if !word(&now).is_empty() {
+                            let (blue, hot) = (matches!(*now, State::Found(_)), hot(Zone::Row(i)));
+                            rt.FillRoundedRectangle(&round(b, 7.0), if blue { &accent } else if hot { &off } else { &warm });
+                            if blue && hot {
+                                rt.FillRoundedRectangle(&round(b, 7.0), &dark(0.12)?);
+                            }
+                            text(rt, &font(12.0, 500)?, word(&now), big(b), if blue { &white } else { ink }, Align::Center);
+                        }
+                        continue;
+                    }
                     Grid => {
                         let (all, now, from) = (self.walls.borrow(), self.wall.borrow(), self.first.get() * COLS);
                         for (n, p) in all.iter().enumerate().skip(from).take(LINES * COLS) {
@@ -900,6 +981,7 @@ impl Settings {
                     Pick(u, _) => format!("{}={}", list[i].0.key, c.s(list[i].0.key, u)),
                     Programs => format!("{}={}", list[i].0.key, c.s(list[i].0.key, "")),
                     About => concat!("about=", env!("CARGO_PKG_VERSION")).into(),
+                    Updates => format!("update={}", word(&self.news.borrow())),
                     Leave(_, all) => format!("leave={}", if *all { "all" } else { "keep" }),
                     _ => String::new(),
                 },
@@ -914,10 +996,35 @@ impl Settings {
             let at = |v: f32| (v * s) as i32;
             t += &format!("{what} | {} {} {} {}\n", p.0 + at(r.left), p.1 + at(r.top), p.0 + at(r.right), p.1 + at(r.bottom));
         }
+        t += &format!("news={:?}\n", self.news.borrow());
         if let Some(q) = app().ask.get() {
             t += &q.describe().lines().map(|l| format!("ask {l}\n")).collect::<String>();
         }
         t
+    }
+}
+
+/// The button beside the news about updates, or nothing while it is busy.
+fn word(s: &State) -> &'static str {
+    match s {
+        State::Asking | State::Loading(_) | State::Ready(..) => "",
+        State::Found(_) if update::possible() => "Update...",
+        State::Found(_) => "Download...",
+        State::Failed(_) => "Try Again",
+        State::Idle | State::Newest => "Check Now",
+    }
+}
+
+/// What the settings say about updates, in two lines.
+fn tells(s: &State) -> (String, String) {
+    match s {
+        State::Idle => ("Software Update".into(), "Check Now asks GitHub for the newest version".into()),
+        State::Asking => ("Looking for updates...".into(), "Asking GitHub".into()),
+        State::Newest => ("Lumra is up to date".into(), format!("{} is the newest version", update::NOW)),
+        State::Found(f) => (format!("Lumra {} is here", f.version), format!("You have {}", update::NOW)),
+        State::Loading(n) => ("Downloading the update...".into(), format!("{n}%")),
+        State::Ready(_, v) => (format!("Installing Lumra {v}..."), String::new()),
+        State::Failed(e) => ("That did not work".into(), e.clone()),
     }
 }
 
@@ -973,6 +1080,10 @@ impl Inside for Settings {
         self.zone_at(x, y).is_none() && (y < TOP - 6.0 || x < SIDE)
     }
     fn front(&self) {
+        // The desktop may have found something meanwhile.
+        if let (true, Some(f)) = (matches!(*self.news.borrow(), State::Idle | State::Newest), update::known()) {
+            self.news.replace(State::Found(f));
+        }
         self.read();
     }
 }
@@ -1045,6 +1156,7 @@ impl Win for Shell {
                     return None;
                 }
                 WM_CLOSE => PostQuitMessage(0),
+                NEWS => me.heard(*Box::from_raw(l.0 as *mut State)),
                 crate::COMMAND if w.0 == 1 => me.turn(l.0 as usize),
                 crate::COMMAND => {
                     let _ = std::fs::write(cfg::dir().join("settings.txt"), me.describe());
@@ -1074,6 +1186,7 @@ pub fn run(page: usize) -> Result<()> {
         walls: Default::default(),
         wall: Default::default(),
         first: Default::default(),
+        news: RefCell::new(update::known().map_or(State::Idle, State::Found)),
     });
     me.find_walls();
     me.show()?;
@@ -1088,12 +1201,12 @@ mod tests {
     use super::*;
 
     fn all() -> impl Iterator<Item = &'static Row> {
-        PAGES.iter().flat_map(|p| p.groups).flat_map(|g| g.iter()).filter(|r| !matches!(r.kind, Wall | Grid | About | Leave(..)))
+        PAGES.iter().flat_map(|p| p.groups).flat_map(|g| g.iter()).filter(|r| !matches!(r.kind, Wall | Grid | About | Updates | Leave(..)))
     }
 
     #[test]
     fn pages_are_where_others_look_for_them() {
-        assert_eq!([PAGES[WALLPAPER].name, PAGES[DOCK].name, PAGES[ISLAND].name], ["Wallpaper", "Dock", "Island"]);
+        assert_eq!([PAGES[WALLPAPER].name, PAGES[DOCK].name, PAGES[ISLAND].name, PAGES[LUMRA].name], ["Wallpaper", "Dock", "Island", "Lumra"]);
         let r = rect(SIDE + M, 0.0, W - M, 400.0);
         assert!(shot(&r, COLS - 1).right <= r.right - 13.0 && shot(&r, COLS).left == r.left + 14.0);
     }
@@ -1115,7 +1228,7 @@ mod tests {
                 }
                 Looks => assert!(LOOKS.iter().any(|l| l.0 == c.s(r.key, ""))),
                 Programs => assert_eq!(c.s(r.key, "missing"), "", "nothing is slowed before it was chosen"),
-                Wall | Grid | About | Leave(..) => {}
+                Wall | Grid | About | Updates | Leave(..) => {}
             }
         }
         let mut keys: Vec<_> = all().map(|r| r.key).collect();

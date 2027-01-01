@@ -82,3 +82,6 @@ web = true              # offer a web search as the last result
 web_address = "https://www.google.com/search?q="
 clipboard = false       # true = remember copied texts and files for 8 hours, only in memory. In the search box: Ctrl+4, or a click on the round button beside it
 clipboard_hotkey = "alt+shift+v" # shows them at once, "" for none
+
+[update]
+check = false           # true = ask GitHub once a day whether there is a newer version. Nothing is installed until you say so

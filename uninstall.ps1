@@ -3,18 +3,6 @@
 param([switch]$All, [switch]$Window)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\tools\common.ps1"
-function Say($text, $icon) {
-    if (-not $Window) { return $text }
-    # Windows lets a hidden program like this one only come to the front after some input, so this presses a key that nothing uses.
-    try {
-        Add-Type -Namespace Lumra -Name Key -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);'
-        foreach ($up in 0, 2) { [Lumra.Key]::keybd_event(0xE8, 0, $up, [UIntPtr]::Zero) }
-        Start-Sleep -Milliseconds 50
-    } catch { }   # the message matters more
-    Add-Type -AssemblyName System.Windows.Forms
-    $top = [Enum]::ToObject([Windows.Forms.MessageBoxOptions], 0x50000)   # in front and above all windows, or nobody may see it
-    [void][Windows.Forms.MessageBox]::Show($text, 'Lumra', 'OK', $icon, 'Button1', $top)
-}
 try {
     if (-not (Stop-All)) {
         if (Test-Path $Exe) { explorer.exe $Exe }
@@ -31,8 +19,8 @@ try {
     }
     # Something may hold the program for a moment after it has ended, such as a virus scanner.
     for ($i = 0; $i -lt 20 -and (Test-Path $Exe); $i++) { Remove-Item $Exe -ErrorAction SilentlyContinue; if (Test-Path $Exe) { Start-Sleep -Milliseconds 300 } }
-    foreach ($f in 'folds-dark.png', 'folds-light.png', 'dunes-dark.png', 'dunes-light.png', 'Inter.ttf', 'Inter-LICENSE.txt', 'hotkey.txt', 'started.txt', 'timer.txt', 'lock.txt', 'lock.before', 'badges.txt', 'welcome.txt') { Remove-Item (Join-Path $Home2 $f) -ErrorAction SilentlyContinue }
-    foreach ($d in "$Home2\files", "$Home2\uninstall") { if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } }   # the names of your files, for the search, and the copy of this script
+    foreach ($f in 'folds-dark.png', 'folds-light.png', 'dunes-dark.png', 'dunes-light.png', 'Inter.ttf', 'Inter-LICENSE.txt', 'hotkey.txt', 'started.txt', 'timer.txt', 'lock.txt', 'lock.before', 'badges.txt', 'welcome.txt', 'update.txt', 'lumra.old') { Remove-Item (Join-Path $Home2 $f) -ErrorAction SilentlyContinue }
+    foreach ($d in "$Home2\files", "$Home2\update", "$Home2\uninstall") { if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } }   # the names of your files, for the search, and the copy of this script
     if ($All) { foreach ($f in 'config.toml', 'pins.txt', 'folders.txt', 'wallpapers.txt', 'files-view.txt', 'files-sidebar.txt', 'note.txt', 'note-?.txt') { Remove-Item (Join-Path $Home2 $f) -ErrorAction SilentlyContinue } }
     if ((Test-Path $Home2) -and -not (Get-ChildItem $Home2 -Force)) { Remove-Item $Home2 }
     $text = if (Test-Path $Exe) { "Removed, and Windows is back to how it was. Only this file is in use: $Exe" } else { 'Removed. Windows is back to how it was.' }

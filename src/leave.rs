@@ -1,17 +1,34 @@
 //! Uninstalling from the settings window. install.ps1 leaves its counterpart in the settings folder. That does the work, because
 //! a program cannot delete itself while it runs.
 use crate::cfg;
-use std::{os::windows::process::CommandExt, path::PathBuf, process::Command};
+use std::{ffi::OsStr, os::windows::process::CommandExt, path::{Path, PathBuf}, process::Command};
 
 const NO_WINDOW: u32 = 0x0800_0000; // CREATE_NO_WINDOW
 
-fn script() -> PathBuf {
+/// The folder of Windows.
+pub fn windows() -> PathBuf {
+    std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()).into()
+}
+
+/// Without the black window that a program for the terminal opens.
+pub fn quiet(c: &mut Command) -> &mut Command {
+    c.creation_flags(NO_WINDOW)
+}
+
+/// Starts a PowerShell script that goes on when Lumra ends.
+pub fn script(file: &Path, words: &[&OsStr]) -> std::io::Result<()> {
+    let mut c = Command::new(windows().join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"));
+    c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(file).args(words);
+    quiet(&mut c).current_dir(windows()).spawn().map(drop) // it could not delete the folder it stands in
+}
+
+fn uninstaller() -> PathBuf {
     cfg::dir().join("uninstall").join("uninstall.ps1")
 }
 
 /// False for a copy that was not installed with install.ps1, or by one from before 0.2.3.
 pub fn possible() -> bool {
-    script().is_file()
+    uninstaller().is_file()
 }
 
 /// What the script is told. -Window: there is no terminal, so it says in a window how it went.
@@ -25,15 +42,7 @@ pub fn go(all: bool) -> std::io::Result<()> {
     if std::env::var_os("LUMRA_CONFIG").is_some() {
         return std::fs::write(cfg::dir().join("uninstall.txt"), words(all).join(" "));
     }
-    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()));
-    Command::new(windows.join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(script())
-        .args(words(all))
-        .current_dir(&windows) // it could not delete the folder it stands in
-        .creation_flags(NO_WINDOW)
-        .spawn()
-        .map(drop)
+    script(&uninstaller(), &words(all).iter().map(OsStr::new).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
