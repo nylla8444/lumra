@@ -2,6 +2,10 @@
 
 The version is in `Cargo.toml` and `signin/Cargo.toml`, and a release has the tag `v` and that number. While it begins with 0, settings may still change between versions.
 
+## Next version
+
+- The Windows key closes Windows' own Start menu when that is open, for example after a full-screen game put itself away. Before, all apps opened beside it.
+
 ## 0.2.3, 1 January 2027
 
 - **Badges on Dock icons:** a red number shows how many notifications of an app came since you last had it in front. Settings > Dock switches it off.
