@@ -61,7 +61,7 @@ const NEWS: &[Line] = &[
     line(Sign::Again, VIOLET, "This window", "It greets you after installing, and tells what changed after each update.", Tag::New),
     line(Sign::Apps, GREY, "Uninstall from Settings", "Desktop Settings > Lumra shows your version and removes Lumra, without the download.", Tag::New),
     line(Sign::Windows, BLUE, "One click for all windows", "A click on a Dock icon brings all windows of the app to the front, not one after the other.", Tag::Fixed),
-    line(Sign::Grid, GREEN, "Desktop icons stay in place", "They no longer jump to the left when you turn hiding of the Dock on or off.", Tag::Fixed),
+    line(Sign::Grid, GREEN, "Desktop icons stay in place", "With the Dock at the bottom, they no longer jump to the left when you turn its hiding on or off.", Tag::Fixed),
 ];
 
 const W: f32 = 560.0;
