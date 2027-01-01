@@ -16,7 +16,7 @@ The scripts in `tools` test the running program. Quit Lumra before you run them.
 - `test-tray` tries the icons of other programs and only runs in a virtual machine.
 - `test-welcome` checks that the welcome window comes once after installing and after an update. A copy under test only shows it when `welcome.txt` is in its settings folder.
 - `test-leave` presses the buttons on the Lumra page of the settings. A copy under test only writes down that it would uninstall.
-- `test-badges` counts made-up notifications on dock icons, and `test-windows` clicks on an app with three windows.
+- `test-badges` counts made-up notifications on dock icons (`-Side left` or `right` for a dock at the side) and checks that reading the real list does not bring the next look, and `test-windows` clicks on an app with three windows.
 - `test-banners` shows banners for made-up notifications, and its copy only writes down when it would hide Windows' own.
 - `test-hush` does that for real, next to real notifications, and `test-sound.sh` takes the sound card away and brings it back; both only run in a virtual machine.
 - `test-control` switches everything in Control Center and puts it back (run it in a normal terminal).

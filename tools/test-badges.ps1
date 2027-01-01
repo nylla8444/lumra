@@ -1,6 +1,6 @@
 # The badges on dock icons, with made-up notifications for the character map only. The mouse is not used. With -Shots a
 # picture of the dock is saved there: it also shows the icons of other open apps, so it is not for anybody else.
-param([string]$Shots = '')
+param([string]$Shots = '', [ValidateSet('bottom', 'left', 'right')][string]$Side = 'bottom')
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\guard.ps1"; Real-Pixels
 $root = Split-Path $PSScriptRoot; $exe = "$root\target\release\lumra.exe"; $script:bad = 0
@@ -11,7 +11,7 @@ Add-Type -Namespace BD -Name W -MemberDefinition @"
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
 "@
 $dir = Join-Path ([IO.Path]::GetTempPath()) "lumra-badges-$(Get-Date -Format yyyyMMddHHmmss)"; New-Item -ItemType Directory $dir | Out-Null; $env:LUMRA_CONFIG = $dir
-$on = (Get-Content "$root\config.default.toml" -Raw); $on | Set-Content "$dir\config.toml" -NoNewline
+$on = (Get-Content "$root\config.default.toml" -Raw) -replace '(?m)^side = "bottom"', "side = `"$Side`""; if ($Side -ne 'bottom' -and $on -notlike "*side = `"$Side`"*") { throw 'the side is not in the settings' }; $on | Set-Content "$dir\config.toml" -NoNewline
 $notes = "$dir\sample-notes.txt"; $book = "$dir\badges.txt"; Set-Content $notes ''; Set-Content $book '0' # all that is on the list counts
 function Check($n, $ok, $more = '') { if (-not $ok) { $script:bad++ }; "{0}  {1} {2}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $n, $more }
 function Until($what, $ms = 4000) { $w = [Diagnostics.Stopwatch]::StartNew(); while ($w.ElapsedMilliseconds -lt $ms) { if (& $what) { return $true }; Start-Sleep -Milliseconds 60 }; $false }
@@ -23,7 +23,7 @@ function Notes($n, $ago = 60, $app = $script:id, $from = 1) { 0..($n - 1) | ForE
 function Write-Notes($lines) { [IO.File]::WriteAllLines($notes, [string[]]@($lines)) }
 function Front($h) { [void][BD.W]::ShowWindow($h, 6); Start-Sleep -Milliseconds 300; [void][BD.W]::ShowWindow($h, 9); [void](Until { [GD.W]::GetForegroundWindow() -eq $h }) }
 function Settings($text) { $text | Set-Content "$dir\config.toml" -NoNewline }
-function Shot($name) { if (-not $Shots) { return }; $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $s.Width, 190; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, $s.Height - 190, 0, 0, $b.Size); $b.Save("$Shots\badges-$name.png"); $g.Dispose(); $b.Dispose() }
+function Shot($name) { if (-not $Shots) { return }; $s = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $up = $Side -ne 'bottom'; $b = New-Object Drawing.Bitmap $(if ($up) { 190, $s.Height } else { $s.Width, 190 }); $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen($(if ($Side -eq 'right') { $s.Width - 190 } else { 0 }), $(if ($up) { 0 } else { $s.Height - 190 }), 0, 0, $b.Size); $b.Save("$Shots\badges-$Side-$name.png"); $g.Dispose(); $b.Dispose() }
 $app = $null; $other = $null; $cover = $null
 try {
     if ($Shots) { New-Item -ItemType Directory -Force $Shots | Out-Null; $cover = Start-Cover "$root\assets\folds-dark.png" 90 }
@@ -50,6 +50,11 @@ try {
     $l = [string]@(Ask 'banner-list' 'banner.txt')[0]; Check "Windows' own banners are left alone" ($l.StartsWith('on=false') -and -not (Test-Path "$dir\banners.txt")) $l
     Settings ($on -replace '(?m)^banners = false', 'banners = true'); Check 'banners can be added' (Until { ([string]@(Ask 'banner-list' 'banner.txt')[0]).StartsWith('on=true') })
     Settings $on; Check 'and taken away, the badges stay' ((Until { ([string]@(Ask 'banner-list' 'banner.txt')[0]).StartsWith('on=false') }) -and $(Write-Notes (Notes 2 0); Until { (Badge) -eq 2 })) (Badge)
+    # Windows writes something down when it is asked for its list, which once made the next look come, again and again. This reads
+    # the real list, and only how often.
+    & $exe quit; [void](Until { -not (Get-Process lumra -ErrorAction SilentlyContinue) } 6000); Remove-Item $notes; Settings $on; Start-Process $exe; Start-Sleep 7
+    function Looks { [int][regex]::Match([string]@(Ask 'banner-list' 'banner.txt')[0], 'looks=(\d+)').Groups[1].Value }
+    $a = Looks; Start-Sleep 12; $b = Looks; Check 'looking at the list does not bring the next look' ($a -ge 1 -and $b - $a -le 2) "$a, and $b after 12 s"
     Check 'no crash happened' ([bool](Get-Process lumra -ErrorAction SilentlyContinue))
 } catch { "stopped: $_ at line $($_.InvocationInfo.ScriptLineNumber)"; $script:bad++ } finally {
     & $exe quit; foreach ($p in $app, $other, $cover) { if ($p -and -not $p.HasExited) { Stop-Process $p -ErrorAction SilentlyContinue } }; Start-Sleep 2; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }

@@ -160,8 +160,8 @@ try {
     Press $ESC; Let-Go; Start-Sleep -Milliseconds 150; Check 'Escape stays in it' ((Front) -eq $three)
     Tap; $ok = In-Front $twoB; Start-Sleep -Milliseconds 300; Tap; Check 'a quick tap leaves it and comes back' ($ok -and (In-Front $three))
     [void][T.W]::PostMessage($three, 0x8002, [IntPtr]0, [IntPtr]0); [void](Wait-For { Bar-On-Top } 4500); $config | Set-Content "$dir\config.toml"; Start-Sleep -Milliseconds 2600
-    $config.Replace('enabled = true          # Alt+Tab', 'enabled = false         # Alt+Tab') | Set-Content "$dir\config.toml"; $off = Hook-Is 'off'
-    $config | Set-Content "$dir\config.toml"; Check 'the setting works at once, both ways' ($off -and (Hook-Is 'on'))
+    ($config -replace '(?m)^enabled = true( +# (Alt|Windows)\+Tab)', 'enabled = false$1' -replace '(?m)^windows_key = "\w+"', 'windows_key = "start"') | Set-Content "$dir\config.toml"; $off = Hook-Is 'off'
+    $config | Set-Content "$dir\config.toml"; Check 'without Alt+Tab, Windows+Tab and the Windows key there is no hook, and it comes back at once' ($off -and (Hook-Is 'on'))
     Bring $twoB; Bring $three; Tap; Check 'and switches afterwards' (In-Front $twoB)
     Check 'still no Tab and no menu in any window' (-not $script:stray) $script:stray
     Check 'no crash happened' ($first -and (Desk) -eq $first)
