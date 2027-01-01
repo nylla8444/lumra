@@ -2,7 +2,7 @@
 
 The version is in `Cargo.toml` and `signin/Cargo.toml`, and a release has the tag `v` and that number. While it begins with 0, settings may still change between versions.
 
-## 0.2.4
+## 0.2.4, 1 January 2027
 
 - **Updates from Settings:** Desktop Settings > Lumra looks for a newer version and installs it. Lumra goes online only when you click Check Now or Update, or once a day when you switch that on. What it downloads has to match its checksum, and the earlier version comes back when the new one does not start.
 - File Explorer keeps its name. With a folder in the Start menu, such as that of the Windows SDK, it had the name of that folder.
