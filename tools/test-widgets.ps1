@@ -57,7 +57,7 @@ New-Item -ItemType Directory $dir | Out-Null; $env:LUMRA_CONFIG = $dir
 $front = [WG.W]::GetForegroundWindow(); $map = $null; $cover = $null; $shell = $null
 try {
     $map = Start-Process "$env:WINDIR\System32\charmap.exe" -PassThru; [void](Wait { $map.Refresh(); $map.MainWindowHandle -ne 0 } 30000); $other = $map.MainWindowHandle; if ($other -eq 0) { throw 'Character Map did not open' }
-    Start-Process $exe; [void](Wait { @(Wins 'main').Count -and @(Get-Process lumra).Count -ge 2 } 30000); Start-Sleep 3; $p = Get-Process lumra | Sort-Object StartTime | Select-Object -Last 1
+    Start-Process $exe; [void](Wait { @(Wins 'main').Count -and @(Get-Process lumra).Count -ge 2 } 30000); Start-Sleep 3; $p = Get-Process lumra | Sort-Object PrivateMemorySize64 | Select-Object -Last 1   # not the guard, nor a helper that ends soon
     [void](Wait { (Fact 'cards') -eq '0' } 10000)
     Check 'without widgets there is nothing' ((Fact 'cards') -eq '0' -and -not @(Wins 'widget').Count -and -not @(Wins 'widgets').Count) "$(@(List)[0]), $(@(Wins 'widget').Count) and $(@(Wins 'widgets').Count) windows"
     $m0 = Mem
