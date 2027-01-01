@@ -5,7 +5,15 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\tools\common.ps1"
 function Say($text, $icon) {
     if (-not $Window) { return $text }
-    [void](New-Object -ComObject WScript.Shell).Popup($text, 0, 'Lumra', 0x50000 + $icon)   # in front and above all windows, or nobody may see it
+    # Windows lets a hidden program like this one only come to the front after some input, so this presses a key that nothing uses.
+    try {
+        Add-Type -Namespace Lumra -Name Key -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);'
+        foreach ($up in 0, 2) { [Lumra.Key]::keybd_event(0xE8, 0, $up, [UIntPtr]::Zero) }
+        Start-Sleep -Milliseconds 50
+    } catch { }   # the message matters more
+    Add-Type -AssemblyName System.Windows.Forms
+    $top = [Enum]::ToObject([Windows.Forms.MessageBoxOptions], 0x50000)   # in front and above all windows, or nobody may see it
+    [void][Windows.Forms.MessageBox]::Show($text, 'Lumra', 'OK', $icon, 'Button1', $top)
 }
 try {
     if (-not (Stop-All)) {
