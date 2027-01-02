@@ -521,21 +521,22 @@ impl Overview {
         }
         let area = self.area();
         let (main_area, shelf_area) = if !open_wins.is_empty() && !min_wins.is_empty() {
-            let shelf_h = ((area.bottom - area.top) * 0.24).clamp(120.0 * s, 180.0 * s);
+            let shelf_h = ((area.bottom - area.top) * 0.28).clamp(145.0 * s, 210.0 * s);
             let split = area.bottom - shelf_h;
-            let main = rect(area.left, area.top, area.right, split - 28.0 * s);
-            let shelf = rect(area.left, split + 28.0 * s, area.right, area.bottom - 26.0 * s);
+            // Reserve room below main-area thumbnails for their title pills + breathing room above the divider.
+            let main = rect(area.left, area.top, area.right, split - 52.0 * s);
+            let shelf = rect(area.left, split + 32.0 * s, area.right, area.bottom - 26.0 * s);
             self.shelf.set(Some(rect(0.0, split, a.sw as f32, a.sh as f32)));
             (main, Some(shelf))
         } else {
             self.shelf.set(None);
-            let main = rect(area.left, area.top, area.right, area.bottom - 26.0 * s);
+            let main = rect(area.left, area.top, area.right, area.bottom - 36.0 * s);
             (main, None)
         };
         let mut panes = vec![];
         if !open_wins.is_empty() {
             // Leave extra vertical room so always-visible title pills never collide with the row below.
-            let to = spread_xy(&open_wins.iter().map(|w| w.1).collect::<Vec<_>>(), main_area, 40.0 * s, 68.0 * s);
+            let to = spread_xy(&open_wins.iter().map(|w| w.1).collect::<Vec<_>>(), main_area, 40.0 * s, 72.0 * s);
             for ((h, from), to) in open_wins.iter().zip(to).rev() {
                 if let Ok(thumb) = Thumb::new(self.stage, *h) {
                     panes.push(Pane {
@@ -561,11 +562,11 @@ impl Overview {
             }
             let sizes: Vec<(f32, f32)> = entries.iter().map(|e| e.2).collect();
             let dests = if let Some(shelf) = shelf_area {
-                shelf_layout(&sizes, shelf, 28.0 * s)
+                shelf_layout(&sizes, shelf, 32.0 * s)
             } else {
                 // Only minimized windows exist: display them large in the main area.
                 let fake: Vec<D2D_RECT_F> = sizes.iter().map(|&(w, h)| rect(0.0, 0.0, w, h)).collect();
-                spread_xy(&fake, main_area, 40.0 * s, 68.0 * s)
+                spread_xy(&fake, main_area, 40.0 * s, 72.0 * s)
             };
             for ((h, thumb, _), to) in entries.into_iter().zip(dests) {
                 let from = dock_origin(h, a.sw as f32, a.sh as f32);
@@ -847,7 +848,7 @@ impl Overview {
                     None,
                 );
                 let lf = a.gfx.font(11.0 * s, 600)?;
-                text(rt, &lf, "MINIMIZED", rect(0.0, sr.top + 6.0 * s, w, sr.top + 24.0 * s), &brush(rt, rgba(1.0, 1.0, 1.0, 0.65 * k))?, Align::Center);
+                text(rt, &lf, "MINIMIZED", rect(0.0, sr.top + 8.0 * s, w, sr.top + 26.0 * s), &brush(rt, rgba(1.0, 1.0, 1.0, 0.65 * k))?, Align::Center);
             }
             let (hr, icon) = self.app_header(rt, entry)?;
             header_rect = hr;
@@ -866,7 +867,7 @@ impl Overview {
                     rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: 7.0 * s, radiusY: 7.0 * s }, &brush(rt, rgba(1.0, 1.0, 1.0, 0.16 * k))?, 1.0, None);
                 }
                 if k > 0.05 {
-                    let max_tw = (size(&p.to).0 + 80.0 * s).clamp(110.0 * s, 380.0 * s);
+                    let max_tw = max_label_width(&panes, i, s, shelf.is_some());
                     let label_text = if p.title.trim().is_empty() { entry.name.as_str() } else { p.title.as_str() };
                     let name = shorten(&a.gfx, &f, label_text, max_tw)?;
                     let tw = text_width(&a.gfx, &f, &name)?.ceil();
@@ -1011,6 +1012,30 @@ fn title(h: HWND) -> String {
     let mut b = [0u16; 200];
     let n = unsafe { GetWindowTextW(h, &mut b) } as usize;
     String::from_utf16_lossy(&b[..n])
+}
+
+/// Computes the widest text width for pane `i`'s centered title pill so it never touches a same-row neighbor.
+fn max_label_width(panes: &[Pane], i: usize, s: f32, has_shelf: bool) -> f32 {
+    let p = &panes[i];
+    let r = &p.to;
+    let w = size(r).0;
+    let pad = 22.0 * s;
+    let base = if p.minimized && has_shelf { w + 16.0 * s } else { w + 40.0 * s };
+    let mut max_pill = base.min(402.0 * s);
+    for (j, other) in panes.iter().enumerate() {
+        if j == i || other.to.bottom <= r.top || other.to.top >= r.bottom {
+            continue;
+        }
+        let gap = if other.to.left >= r.right {
+            other.to.left - r.right
+        } else if r.left >= other.to.right {
+            r.left - other.to.right
+        } else {
+            continue;
+        };
+        max_pill = max_pill.min(w + gap - 12.0 * s);
+    }
+    (max_pill - pad).max(48.0 * s)
 }
 
 /// Fills `bounds` with `color` while leaving every rect in `holes` untouched, so thumbnails stay crisp and bright.
