@@ -99,8 +99,7 @@ impl Thumb {
     }
 
     fn source_size(&self) -> Option<(f32, f32)> {
-        let mut sz = SIZE::default();
-        unsafe { DwmQueryThumbnailSourceSize(self.0, &mut sz) }.ok()?;
+        let sz = unsafe { DwmQueryThumbnailSourceSize(self.0) }.ok()?;
         (sz.cx > 0 && sz.cy > 0).then_some((sz.cx as f32, sz.cy as f32))
     }
 
