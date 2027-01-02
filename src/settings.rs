@@ -226,6 +226,8 @@ static PAGES: [Page; 10] = [
             &[
                 Row { key: "switcher.enabled", label: "Alt + Tab switches apps as on a Mac", note: "Hold Alt to see them all", kind: Switch(true), needs: "" },
                 Row { key: "overview.enabled", label: "Windows + Tab shows all windows", note: "With your desktops at the top", kind: Switch(true), needs: "" },
+                Row { key: "overview.expose", label: "App Exposé shows one app's windows", note: "Includes minimized windows in a shelf", kind: Switch(true), needs: "" },
+                Row { key: "overview.expose_hotkey", label: "App Exposé shortcut", note: "", kind: Pick("ctrl+down", &[("ctrl+down", "Ctrl + Down"), ("ctrl+alt+down", "Ctrl + Alt + Down"), ("alt+down", "Alt + Down"), ("", "None")]), needs: "overview.expose" },
                 row("search.windows_key", "The Windows key opens", Pick("apps", &[("apps", "All apps"), ("search", "Search"), ("start", "Windows' Start menu")])),
             ],
             &[Row { key: "switcher.fullscreen", label: "In full-screen apps and games too", note: "Anti-cheat programs may not like the keyboard hook it needs", kind: Switch(false), needs: "" }],
