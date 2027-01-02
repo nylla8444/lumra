@@ -127,6 +127,21 @@ pub fn windows_key() {
     if app().cfg().s("search.windows_key", "apps") == "search" { toggle_search() } else { show_apps() }
 }
 
+fn bind_expose_hotkey(main: HWND) -> String {
+    let c = app().cfg();
+    let want = c.s("overview.expose_hotkey", "ctrl+down");
+    let on = c.b("overview.expose", true) && !full::on() && !game::on();
+    if !on || want.trim().is_empty() {
+        let _ = unsafe { UnregisterHotKey(Some(main), 5) };
+        return String::new();
+    }
+    let ok = unsafe {
+        let _ = UnregisterHotKey(Some(main), 5);
+        search::hotkey(&want).is_some_and(|(m, k)| RegisterHotKey(Some(main), 5, m, k).is_ok())
+    };
+    format!("{want}: {}\n", if ok { "ready" } else { "not available, pick another one in config.toml" })
+}
+
 /// Registers the shortcuts from the settings. Another program may already own one of them.
 fn bind_hotkeys(main: HWND) {
     let c = app().cfg();
@@ -144,12 +159,14 @@ fn bind_hotkeys(main: HWND) {
         };
         note += &format!("{want}: {}\n", if ok { "ready" } else { "not available, pick another one in config.toml" });
     }
+    note += &bind_expose_hotkey(main);
     let _ = std::fs::write(cfg::dir().join("hotkey.txt"), note);
 }
 
 /// A game or video took over the whole screen, or gave it back.
 fn fullscreen(on: bool) {
     switcher::covered(on);
+    let _ = bind_expose_hotkey(app().main);
     if on {
         banner::clear();
         game::covered();
@@ -396,6 +413,11 @@ impl win::Win for Main {
             WM_HOTKEY if w.0 == 2 => show_apps(),
             WM_HOTKEY if w.0 == 3 => lock::lock(),
             WM_HOTKEY if w.0 == 4 => show_clips(),
+            WM_HOTKEY if w.0 == 5 => {
+                if !full::on() && !game::on() {
+                    overview::expose();
+                }
+            }
             WM_HOTKEY => toggle_search(),
             switcher::KEY => switcher::key(w, l),
             WM_POWERBROADCAST => {
@@ -462,6 +484,7 @@ impl win::Win for Main {
                 },
                 28 => overview::toggle(),
                 29 => { let _ = std::fs::write(cfg::dir().join("overview.txt"), overview::describe()); }
+                31 => overview::expose(),
                 36 => { let _ = std::fs::write(cfg::dir().join("banner.txt"), banner::describe()); }
                 26 => apps::activate(HWND(l.0 as *mut _)), // from the settings window and tests, like a click on its icon
                 27 => apps::minimise_now(HWND(l.0 as *mut _)), // from the settings window
@@ -694,6 +717,7 @@ fn main() -> Result<()> {
                 "genie-list" => 25,
                 "overview" => 28,
                 "overview-list" => 29,
+                "expose" => 31,
                 "window" => 26,
                 "switch-break" => 18,
                 "dock-at" => 10,
