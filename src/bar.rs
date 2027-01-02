@@ -502,6 +502,8 @@ fn window_items() -> Vec<Item> {
         Item::new("Fill", half(None)),
         Item::new("Left Half", half(Some(true))),
         Item::new("Right Half", half(Some(false))),
+        Item::line(),
+        Item::new("App Exposé", crate::overview::expose).detail("Ctrl+Down"),
     ]
 }
 
