@@ -633,7 +633,7 @@ impl Overview {
         let goal = if self.now.get() == Now::Opening { 1.0 } else { 0.0 };
         self.k.set(from + (goal - from) * (1.0 - (1.0 - p).powi(3)));
         self.place();
-        let _ = self.render(false);
+        let _ = self.render(self.mode.borrow().is_app());
         let (n, _, worst, last) = self.count.get();
         let wait = last.map_or(0.0, |l| l.elapsed().as_secs_f32() * 1000.0);
         self.count.set((n + 1, gone, worst.max(wait), Some(Instant::now())));
@@ -767,6 +767,9 @@ impl Overview {
 
     /// Draws everything, and shows only what can have changed unless `all` is wanted.
     fn render(&self, all: bool) -> Result<()> {
+        if let Mode::App(entry) = self.mode.borrow().clone() {
+            return self.render_app(&entry, all);
+        }
         let surf = self.surf.borrow();
         let Some(surf) = surf.as_ref() else { return Ok(()) };
         let (a, panes) = (app(), self.panes.borrow());
@@ -817,6 +820,139 @@ impl Overview {
             surf.patch(part)?;
         }
         Ok(())
+    }
+
+    /// Renders App Exposé: dimmed wallpaper (thumbnails kept crisp and bright), top app header pill,
+    /// subtle frames + blue glow on selection, always-visible title pills, and minimized shelf strip.
+    fn render_app(&self, entry: &Entry, all: bool) -> Result<()> {
+        let surf = self.surf.borrow();
+        let Some(surf) = surf.as_ref() else { return Ok(()) };
+        let (a, panes, k) = (app(), self.panes.borrow(), self.k.get());
+        let (s, w, h) = (a.scale, surf.w as f32, surf.h as f32);
+        let sel = self.sel.get().filter(|_| self.now.get() == Now::Open);
+        let holes: Vec<D2D_RECT_F> = panes.iter().map(|p| mix(&p.from, &p.to, k)).collect();
+        let shelf = self.shelf.get();
+        let mut header_icon = None;
+        let mut header_rect = D2D_RECT_F::default();
+        surf.draw(|rt| unsafe {
+            // Windows only sends the mouse to pixels that are not fully clear.
+            rt.FillRectangle(&rect(0.0, 0.0, w, h), &brush(rt, rgba(0.5, 0.5, 0.5, 0.012))?);
+            fill_around(rt, rect(0.0, 0.0, w, h), &holes, rgba(0.0, 0.0, 0.0, 0.42 * k))?;
+            if let Some(sr) = shelf {
+                fill_around(rt, sr, &holes, rgba(0.0, 0.0, 0.0, 0.24 * k))?;
+                rt.DrawLine(
+                    windows_numerics::Vector2 { X: 0.0, Y: sr.top.round() },
+                    windows_numerics::Vector2 { X: w, Y: sr.top.round() },
+                    &brush(rt, rgba(1.0, 1.0, 1.0, 0.18 * k))?,
+                    1.0,
+                    None,
+                );
+                let lf = a.gfx.font(11.0 * s, 600)?;
+                text(rt, &lf, "MINIMIZED", rect(0.0, sr.top + 6.0 * s, w, sr.top + 24.0 * s), &brush(rt, rgba(1.0, 1.0, 1.0, 0.65 * k))?, Align::Center);
+            }
+            let (hr, icon) = self.app_header(rt, entry)?;
+            header_rect = hr;
+            header_icon = Some(icon);
+            let f = a.gfx.font(12.5 * s, 600)?;
+            for (i, p) in panes.iter().enumerate() {
+                let is_sel = sel == Some(Hit::Window(i));
+                let cur = holes[i];
+                if is_sel {
+                    let glow = rect(cur.left - 4.0 * s, cur.top - 4.0 * s, cur.right + 4.0 * s, cur.bottom + 4.0 * s);
+                    rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: glow, radiusX: 11.0 * s, radiusY: 11.0 * s }, &brush(rt, rgba(0.04, 0.48, 1.0, 0.34))?, 8.0 * s, None);
+                    let ring = rect(cur.left - 2.5 * s, cur.top - 2.5 * s, cur.right + 2.5 * s, cur.bottom + 2.5 * s);
+                    rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: ring, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush(rt, rgba(0.04, 0.48, 1.0, 1.0))?, 4.0 * s, None);
+                } else {
+                    let edge = rect(cur.left - 0.5, cur.top - 0.5, cur.right + 0.5, cur.bottom + 0.5);
+                    rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: 7.0 * s, radiusY: 7.0 * s }, &brush(rt, rgba(1.0, 1.0, 1.0, 0.16 * k))?, 1.0, None);
+                }
+                if k > 0.05 {
+                    let max_tw = (size(&p.to).0 + 80.0 * s).clamp(110.0 * s, 380.0 * s);
+                    let label_text = if p.title.trim().is_empty() { entry.name.as_str() } else { p.title.as_str() };
+                    let name = shorten(&a.gfx, &f, label_text, max_tw)?;
+                    let tw = text_width(&a.gfx, &f, &name)?.ceil();
+                    let (pw, ph) = (tw + 22.0 * s, 26.0 * s);
+                    let l = (middle(&cur).0 - pw / 2.0).clamp(4.0, (w - pw - 4.0).max(4.0)).round();
+                    let t = (cur.bottom + 8.0 * s).min(h - ph - 4.0).round();
+                    let pr = rect(l, t, l + pw, t + ph);
+                    p.label.set(pr);
+                    let pill = D2D1_ROUNDED_RECT { rect: pr, radiusX: ph / 2.0, radiusY: ph / 2.0 };
+                    if is_sel {
+                        rt.FillRoundedRectangle(&pill, &brush(rt, rgba(0.04, 0.48, 1.0, 0.94 * k))?);
+                        rt.DrawRoundedRectangle(&pill, &brush(rt, rgba(1.0, 1.0, 1.0, 0.28 * k))?, 1.0, None);
+                        text(rt, &f, &name, pr, &brush(rt, rgba(1.0, 1.0, 1.0, k))?, Align::Center);
+                    } else {
+                        rt.FillRoundedRectangle(&pill, &brush(rt, rgba(0.06, 0.06, 0.08, 0.56 * k))?);
+                        rt.DrawRoundedRectangle(&pill, &brush(rt, rgba(1.0, 1.0, 1.0, 0.12 * k))?, 1.0, None);
+                        text(rt, &f, &name, pr, &brush(rt, rgba(1.0, 1.0, 1.0, 0.92 * k))?, Align::Center);
+                    }
+                } else {
+                    p.label.set(D2D_RECT_F::default());
+                }
+            }
+            Ok(())
+        })?;
+        self.header.set(header_rect);
+        if let Some((x, y, n)) = header_icon {
+            self.icons.paint(&surf.canvas(), &entry.id, x, y, n);
+        }
+        let old = self.drawn.replace(sel);
+        if all {
+            return surf.present(0, 0, 255);
+        }
+        let around = |i: usize| {
+            let p = panes.get(i)?;
+            let lr = p.label.get();
+            let left = (p.to.left - 12.0 * s).min(if lr.right > lr.left { lr.left - 4.0 } else { p.to.left });
+            let right = (p.to.right + 12.0 * s).max(if lr.right > lr.left { lr.right + 4.0 } else { p.to.right });
+            let bottom = (p.to.bottom + 12.0 * s).max(if lr.bottom > lr.top { lr.bottom + 4.0 } else { p.to.bottom });
+            Some(rect(left, p.to.top - 12.0 * s, right, bottom))
+        };
+        let mut parts = vec![rect(header_rect.left - 4.0, header_rect.top - 4.0, header_rect.right + 4.0, header_rect.bottom + 4.0)];
+        for i in [old, sel].into_iter().flatten() {
+            if let Hit::Window(i) = i {
+                parts.extend(around(i));
+            }
+        }
+        for p in parts {
+            let part = RECT { left: p.left.max(0.0) as i32, top: p.top.max(0.0) as i32, right: p.right.min(w).ceil() as i32, bottom: p.bottom.min(h).ceil() as i32 };
+            surf.patch(part)?;
+        }
+        Ok(())
+    }
+
+    /// Top pill for App Exposé: app icon, app name, and window count.
+    fn app_header(&self, rt: &ID2D1RenderTarget, entry: &Entry) -> Result<(D2D_RECT_F, (f32, f32, f32))> {
+        let (a, k) = (app(), self.k.get());
+        let s = a.scale;
+        let name_f = a.gfx.font(13.0 * s, 600)?;
+        let count_f = a.gfx.font(12.5 * s, 500)?;
+        let name = shorten(&a.gfx, &name_f, &entry.name, 260.0 * s)?;
+        let (open_n, min_n) = self.counts.get();
+        let count_text = match (open_n, min_n) {
+            (o, 0) if o == 1 => "1 window".into(),
+            (o, 0) => format!("{o} windows"),
+            (0, m) if m == 1 => "1 minimized".into(),
+            (0, m) => format!("{m} minimized"),
+            (o, m) => format!("{o} open \u{00B7} {m} minimized"),
+        };
+        let (ic, nw, cw) = (22.0 * s, text_width(&a.gfx, &name_f, &name)?.ceil(), text_width(&a.gfx, &count_f, &count_text)?.ceil());
+        let (pad, gap) = (10.0 * s, 8.0 * s);
+        let w = (pad + ic + gap + nw + gap + 4.0 * s + cw + pad + 4.0 * s).ceil();
+        let high = (34.0 * s).round();
+        let l = ((a.sw as f32 - w) / 2.0).round();
+        let t = (self.area().top - 50.0 * s - (1.0 - k) * 16.0 * s).round();
+        let r = rect(l, t, l + w, t + high);
+        let pill = D2D1_ROUNDED_RECT { rect: r, radiusX: high / 2.0, radiusY: high / 2.0 };
+        unsafe {
+            rt.FillRoundedRectangle(&pill, &brush(rt, rgba(0.09, 0.09, 0.10, 0.68 * k))?);
+            rt.DrawRoundedRectangle(&pill, &brush(rt, rgba(1.0, 1.0, 1.0, 0.22 * k))?, 1.0, None);
+            let nx = l + pad + ic + gap;
+            text(rt, &name_f, &name, rect(nx, t, nx + nw + 2.0, t + high), &brush(rt, rgba(1.0, 1.0, 1.0, 0.96 * k))?, Align::Left);
+            let cx = nx + nw + gap + 4.0 * s;
+            text(rt, &count_f, &count_text, rect(cx, t, l + w - pad, t + high), &brush(rt, rgba(1.0, 1.0, 1.0, 0.62 * k))?, Align::Left);
+        }
+        Ok((r, (l + pad - 2.0 * s, t + (high - ic) / 2.0, ic)))
     }
 
     /// The desktops, in the middle below the menu bar. It comes down while the windows move.
@@ -876,6 +1012,33 @@ fn title(h: HWND) -> String {
     let mut b = [0u16; 200];
     let n = unsafe { GetWindowTextW(h, &mut b) } as usize;
     String::from_utf16_lossy(&b[..n])
+}
+
+/// Fills `bounds` with `color` while leaving every rect in `holes` untouched, so thumbnails stay crisp and bright.
+unsafe fn fill_around(rt: &ID2D1RenderTarget, bounds: D2D_RECT_F, holes: &[D2D_RECT_F], color: D2D1_COLOR_F) -> Result<()> {
+    if color.a <= 0.001 {
+        return Ok(());
+    }
+    unsafe {
+        let f = rt.GetFactory()?;
+        let mut mask: ID2D1Geometry = f.CreateRectangleGeometry(&bounds)?.cast()?;
+        for r in holes {
+            if r.right <= r.left || r.bottom <= r.top {
+                continue;
+            }
+            if r.right <= bounds.left || r.left >= bounds.right || r.bottom <= bounds.top || r.top >= bounds.bottom {
+                continue;
+            }
+            let hole = f.CreateRectangleGeometry(r)?;
+            let next = f.CreatePathGeometry()?;
+            let sink = next.Open()?;
+            mask.CombineWithGeometry(&hole, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
+            sink.Close()?;
+            mask = next.cast()?;
+        }
+        rt.FillGeometry(&mask, &brush(rt, color)?, None);
+    }
+    Ok(())
 }
 
 impl Win for Overview {
