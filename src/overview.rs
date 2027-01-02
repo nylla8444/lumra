@@ -450,7 +450,7 @@ impl Overview {
             Mode::App(entry) => self.collect_app(entry),
         };
         if mode.is_app() && panes.is_empty() {
-            *self.ground.borrow_mut() = None;
+            self.end();
             return Ok(());
         }
         *self.panes.borrow_mut() = panes;
