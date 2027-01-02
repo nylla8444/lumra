@@ -233,6 +233,19 @@ fn target_app(front: HWND) -> Option<Entry> {
     (!last.is_invalid() && unsafe { IsWindow(Some(last)) }.as_bool()).then(|| a.entry(last)).flatten()
 }
 
+/// Unique applications that currently have at least one open or minimized window, front to back.
+fn open_apps() -> Vec<Entry> {
+    let a = app();
+    let mut out: Vec<Entry> = vec![];
+    for h in apps::windows() {
+        let Some(e) = a.entry(h) else { continue };
+        if !out.iter().any(|x| x.id.eq_ignore_ascii_case(&e.id)) {
+            out.push(e);
+        }
+    }
+    out
+}
+
 /// The window next to this one in a direction. Straight ahead counts more than near.
 fn beside(all: &[D2D_RECT_F], at: usize, dx: f32, dy: f32) -> usize {
     let c = middle(&all[at]);
@@ -739,7 +752,29 @@ impl Overview {
         }
     }
 
+    fn cycle_app(&self, back: bool) {
+        let current = match &*self.mode.borrow() {
+            Mode::App(e) => e.id.clone(),
+            Mode::All => return,
+        };
+        let apps = open_apps();
+        if apps.len() <= 1 {
+            return;
+        }
+        let i = apps.iter().position(|e| e.id.eq_ignore_ascii_case(&current)).unwrap_or(0);
+        let next = if back { (i + apps.len() - 1) % apps.len() } else { (i + 1) % apps.len() };
+        let before = self.before.get();
+        if self.open_with_before(Mode::App(apps[next].clone()), before).is_err() {
+            self.end();
+        }
+    }
+
     fn key(&self, k: VIRTUAL_KEY) {
+        let is_app = self.mode.borrow().is_app();
+        if is_app && k == VK_TAB {
+            let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+            return self.cycle_app(shift);
+        }
         let to: Vec<D2D_RECT_F> = self.panes.borrow().iter().map(|p| p.to).collect();
         let at = if let Some(Hit::Window(i)) = self.sel.get() { Some(i) } else { None };
         let (dx, dy) = match k {
