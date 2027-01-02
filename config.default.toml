@@ -64,6 +64,8 @@ slow = ""               # programs that run slower meanwhile, such as "msedge.ex
 
 [overview]
 enabled = true          # Windows+Tab shows all open windows at once. false gives Windows' own view back
+expose = true           # Ctrl+Down shows only the windows of the active app (App Exposé)
+expose_hotkey = "ctrl+down"
 
 [lock]
 wallpaper = true        # the lock screen shows the wallpaper, as on a Mac. false leaves the lock screen alone

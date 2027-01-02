@@ -1448,6 +1448,10 @@ impl Dock {
         } else {
             let o = id.clone();
             v.push(Item::new(if t.wins.is_empty() { "Open" } else { "New Window" }, move || apps::open(&o)));
+            if !t.wins.is_empty() {
+                let entry = t.entry.clone();
+                v.push(Item::new("Show All Windows", move || crate::overview::expose_app(entry.clone())));
+            }
             let (p, on) = (id.clone(), t.pinned);
             v.push(Item::new("Keep in Dock", move || {
                 pin(&p, !on);

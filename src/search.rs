@@ -661,7 +661,7 @@ impl Win for Search {
     }
 }
 
-/// Reads a shortcut such as "alt+space" or "ctrl+shift+k".
+/// Reads a shortcut such as "alt+space", "ctrl+down" or "ctrl+shift+k".
 pub fn hotkey(s: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let mut mods = MOD_NOREPEAT;
     let mut key = None;
@@ -672,6 +672,10 @@ pub fn hotkey(s: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
             "shift" => mods |= MOD_SHIFT,
             "win" => mods |= MOD_WIN,
             "space" => key = Some(VK_SPACE.0 as u32),
+            "left" => key = Some(VK_LEFT.0 as u32),
+            "up" => key = Some(VK_UP.0 as u32),
+            "right" => key = Some(VK_RIGHT.0 as u32),
+            "down" => key = Some(VK_DOWN.0 as u32),
             p if p.len() == 1 && p.as_bytes()[0].is_ascii_alphanumeric() => key = Some(p.to_uppercase().as_bytes()[0] as u32),
             p => key = Some(p.strip_prefix('f')?.parse::<u32>().ok().filter(|n| (1..=12).contains(n))? + 0x6F),
         }

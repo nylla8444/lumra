@@ -1,5 +1,6 @@
 //! Every open window at once. Windows+Tab moves them all to places where none hides another,
 //! still live, and a click on one brings it to the front. The row at the top has Windows' virtual desktops.
+//! Ctrl+Down opens App Exposé: the same view restricted to a single application, including minimized windows.
 //!
 //! Windows' compositor draws the windows: it shows a thumbnail of each in a window of ours, first at the window's own place
 //! and then at the new one. So nothing really moves, no picture is copied, and it costs nothing while closed.
@@ -57,6 +58,26 @@ enum Now {
     Closing,
 }
 
+#[derive(Clone, Debug)]
+enum Mode {
+    All,
+    App(Entry), // App Exposé: only windows belonging to this app
+}
+
+impl Mode {
+    fn is_app(&self) -> bool {
+        matches!(self, Mode::App(_))
+    }
+
+    fn matches(&self, other: &Mode) -> bool {
+        match (self, other) {
+            (Mode::All, Mode::All) => true,
+            (Mode::App(a), Mode::App(b)) => a.id.eq_ignore_ascii_case(&b.id),
+            _ => false,
+        }
+    }
+}
+
 /// One window with its thumbnail, `from` its own place `to` the one in the overview.
 struct Pane {
     h: HWND,
@@ -65,6 +86,8 @@ struct Pane {
     thumb: Thumb,
     from: D2D_RECT_F,
     to: D2D_RECT_F,
+    minimized: bool,
+    label: Cell<D2D_RECT_F>, // clickable title pill area in App Exposé
 }
 
 /// Windows shows another window in ours as long as this lives. A later one lies in front of the earlier ones.
@@ -73,6 +96,11 @@ struct Thumb(isize);
 impl Thumb {
     fn new(on: HWND, of: HWND) -> Result<Self> {
         unsafe { DwmRegisterThumbnail(on, of) }.map(Self)
+    }
+
+    fn source_size(&self) -> Option<(f32, f32)> {
+        let sz = unsafe { DwmQueryThumbnailSourceSize(self.0) }.ok()?;
+        (sz.cx > 0 && sz.cy > 0).then_some((sz.cx as f32, sz.cy as f32))
     }
 
     fn put(&self, r: &D2D_RECT_F) {
@@ -108,9 +136,13 @@ fn inside(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+fn spread(from: &[D2D_RECT_F], area: D2D_RECT_F, gap: f32) -> Vec<D2D_RECT_F> {
+    spread_xy(from, area, gap, gap)
+}
+
 /// Places for all windows in rows, none over another and all made smaller by the same amount, so a large window still looks
 /// large. What was higher up on the screen comes into a higher row, and what was further left stays further left.
-fn spread(from: &[D2D_RECT_F], area: D2D_RECT_F, gap: f32) -> Vec<D2D_RECT_F> {
+fn spread_xy(from: &[D2D_RECT_F], area: D2D_RECT_F, gap_x: f32, gap_y: f32) -> Vec<D2D_RECT_F> {
     let (aw, ah) = size(&area);
     let wide = |i: usize| size(&from[i]).0.max(1.0);
     let tall = |i: usize| size(&from[i]).1.max(1.0);
@@ -126,29 +158,103 @@ fn spread(from: &[D2D_RECT_F], area: D2D_RECT_F, gap: f32) -> Vec<D2D_RECT_F> {
             sum += wide(i);
         }
         rows.retain(|r| !r.is_empty());
-        let mut s = ((ah - gap * (rows.len() - 1) as f32) / rows.iter().map(row_height).sum::<f32>()).min(1.0);
+        let mut s = ((ah - gap_y * (rows.len() - 1) as f32) / rows.iter().map(row_height).sum::<f32>()).min(1.0);
         for r in &rows {
-            s = s.min((aw - gap * (r.len() - 1) as f32) / r.iter().map(|i| wide(*i)).sum::<f32>());
+            s = s.min((aw - gap_x * (r.len() - 1) as f32) / r.iter().map(|i| wide(*i)).sum::<f32>());
         }
         if s > scale * 1.02 {
             (scale, best) = (s, rows); // more rows only when that makes a difference one can see
         }
     }
     let mut to = vec![D2D_RECT_F::default(); from.len()];
-    let used: f32 = best.iter().map(row_height).sum::<f32>() * scale + gap * best.len().saturating_sub(1) as f32;
+    let used: f32 = best.iter().map(row_height).sum::<f32>() * scale + gap_y * best.len().saturating_sub(1) as f32;
     let mut y = area.top + (ah - used) / 2.0;
     for r in &mut best {
         r.sort_by(|a, b| middle(&from[*a]).0.total_cmp(&middle(&from[*b]).0));
-        let (high, across) = (row_height(r) * scale, r.iter().map(|i| wide(*i)).sum::<f32>() * scale + gap * (r.len() - 1) as f32);
+        let (high, across) = (row_height(r) * scale, r.iter().map(|i| wide(*i)).sum::<f32>() * scale + gap_x * (r.len() - 1) as f32);
         let mut x = area.left + (aw - across) / 2.0;
         for &i in r.iter() {
             let (w, h) = (wide(i) * scale, tall(i) * scale);
             to[i] = rect(x, y + (high - h) / 2.0, x + w, y + (high + h) / 2.0);
-            x += w + gap;
+            x += w + gap_x;
         }
-        y += high + gap;
+        y += high + gap_y;
     }
     to
+}
+
+/// Centered single horizontal row for minimized windows in the App Exposé bottom shelf.
+fn shelf_layout(sizes: &[(f32, f32)], area: D2D_RECT_F, gap_x: f32) -> Vec<D2D_RECT_F> {
+    if sizes.is_empty() {
+        return vec![];
+    }
+    let (aw, ah) = size(&area);
+    let max_h = sizes.iter().map(|s| s.1.max(1.0)).fold(0.0, f32::max);
+    let sum_w: f32 = sizes.iter().map(|s| s.0.max(1.0)).sum();
+    let total_gap = gap_x * sizes.len().saturating_sub(1) as f32;
+    let scale = (ah / max_h).min((aw - total_gap) / sum_w).min(1.0).max(0.05);
+    let used_w = sum_w * scale + total_gap;
+    let mut x = area.left + (aw - used_w) / 2.0;
+    let mut out = Vec::with_capacity(sizes.len());
+    for &(w, h) in sizes {
+        let (tw, th) = (w.max(1.0) * scale, h.max(1.0) * scale);
+        let top = area.top + (ah - th) / 2.0;
+        out.push(rect(x, top, x + tw, top + th));
+        x += tw + gap_x;
+    }
+    out
+}
+
+/// Last known non-minimized bounds for an iconic window.
+fn normal_rect(h: HWND) -> Option<(f32, f32)> {
+    let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    unsafe { GetWindowPlacement(h, &mut p) }.ok()?;
+    let r = p.rcNormalPosition;
+    (r.right > r.left && r.bottom > r.top).then_some(((r.right - r.left) as f32, (r.bottom - r.top) as f32))
+}
+
+/// Starting rect for a minimized window animation: its dock icon, or bottom center of the screen.
+fn dock_origin(h: HWND, sw: f32, sh: f32) -> D2D_RECT_F {
+    if let Some(r) = app().dock.get().and_then(|d| d.place_of(h)) {
+        return rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+    }
+    rect(sw / 2.0 - 24.0, sh - 56.0, sw / 2.0 + 24.0, sh - 8.0)
+}
+
+/// Resolves the active app for App Exposé, falling back to the last tracked app window.
+fn target_app(front: HWND) -> Option<Entry> {
+    let a = app();
+    if apps::is_app_window(front)
+        && let Some(e) = a.entry(front)
+    {
+        return Some(e);
+    }
+    let last = a.active.get();
+    (!last.is_invalid() && unsafe { IsWindow(Some(last)) }.as_bool()).then(|| a.entry(last)).flatten()
+}
+
+/// Scales `(src_w, src_h)` to fit centered inside `area`, preserving aspect ratio.
+fn fit_rect(src_w: f32, src_h: f32, area: D2D_RECT_F) -> D2D_RECT_F {
+    let (aw, ah) = size(&area);
+    let (sw, sh) = (src_w.max(1.0), src_h.max(1.0));
+    let scale = (aw / sw).min(ah / sh).min(1.0);
+    let (w, h) = (sw * scale, sh * scale);
+    let l = area.left + (aw - w) / 2.0;
+    let t = area.top + (ah - h) / 2.0;
+    rect(l, t, l + w, t + h)
+}
+
+/// Unique applications that currently have at least one open or minimized window, front to back.
+fn open_apps() -> Vec<Entry> {
+    let a = app();
+    let mut out: Vec<Entry> = vec![];
+    for h in apps::windows() {
+        let Some(e) = a.entry(h) else { continue };
+        if !out.iter().any(|x| x.id.eq_ignore_ascii_case(&e.id)) {
+            out.push(e);
+        }
+    }
+    out
 }
 
 /// The window next to this one in a direction. Straight ahead counts more than near.
@@ -225,6 +331,11 @@ struct Overview {
     ground: RefCell<Option<Thumb>>, // the desktop
     spaces: RefCell<Spaces>,
     row: RefCell<Vec<(Hit, D2D_RECT_F)>>, // where the desktops are
+    mode: RefCell<Mode>,
+    shelf: Cell<Option<D2D_RECT_F>>, // bottom shelf area for minimized windows in App Exposé
+    counts: Cell<(usize, usize)>,    // (open, minimized) window counts in App Exposé
+    header: Cell<D2D_RECT_F>,        // top header pill rect in App Exposé
+    peek: Cell<Option<(HWND, D2D_RECT_F)>>, // Spacebar Quick Look peeked window and its enlarged rect
     now: Cell<Now>,
     k: Cell<f32>, // 0 with every window at its own place, 1 with all of them spread out
     start: Cell<(Instant, f32, f32)>, // when it began to move, from which `k`, and for how long
@@ -238,24 +349,62 @@ struct Overview {
 
 thread_local!(static ME: OnceCell<Rc<Overview>> = const { OnceCell::new() });
 
-/// Windows+Tab: opens it, or closes it again.
-pub fn toggle() {
-    let me = ME.with(|m| {
+fn instance() -> Option<Rc<Overview>> {
+    ME.with(|m| {
         if m.get().is_none() {
             let _ = m.set(Overview::new().ok()?);
         }
         m.get().cloned()
-    });
-    let Some(o) = me else { return };
+    })
+}
+
+fn open_or_switch(mode: Mode) {
+    let Some(o) = instance() else { return };
     match o.now.get() {
         Now::Closed => {
-            if o.open().is_err() {
+            if o.open(mode).is_err() {
                 o.end();
             }
         }
         Now::Closing => o.back(),
-        _ => o.cancel(),
+        Now::Opening | Now::Open => {
+            if o.mode.borrow().matches(&mode) {
+                o.cancel();
+            } else {
+                let before = o.before.get();
+                if o.open_with_before(mode, before).is_err() {
+                    o.end();
+                }
+            }
+        }
     }
+}
+
+/// Windows+Tab: opens Overview for all windows, or closes it again.
+pub fn toggle() {
+    open_or_switch(Mode::All);
+}
+
+/// Ctrl+Down: opens App Exposé for the currently active app, or closes it again.
+pub fn expose() {
+    let a = app();
+    let front = unsafe { GetForegroundWindow() };
+    let target = if let Some(o) = instance()
+        && matches!(o.now.get(), Now::Opening | Now::Open)
+    {
+        // Already open (e.g. inside Overview): inspect the app that was in front before opening.
+        target_app(o.before.get())
+    } else {
+        a.note_active(front);
+        target_app(front)
+    };
+    let Some(entry) = target else { return };
+    open_or_switch(Mode::App(entry));
+}
+
+/// Opens App Exposé for a specific application (e.g. from the Dock right-click menu).
+pub fn expose_app(entry: Entry) {
+    open_or_switch(Mode::App(entry));
 }
 
 /// For tests.
@@ -280,6 +429,11 @@ impl Overview {
             ground: Default::default(),
             spaces: Default::default(),
             row: Default::default(),
+            mode: RefCell::new(Mode::All),
+            shelf: Default::default(),
+            counts: Default::default(),
+            header: Default::default(),
+            peek: Default::default(),
             now: Cell::new(Now::Closed),
             k: Default::default(),
             start: Cell::new((Instant::now(), 0.0, MS)),
@@ -294,37 +448,57 @@ impl Overview {
         Ok(o)
     }
 
-    fn open(&self) -> Result<()> {
+    fn open(&self, mode: Mode) -> Result<()> {
+        let front = unsafe { GetForegroundWindow() };
+        app().note_active(front);
+        self.open_with_before(mode, front)
+    }
+
+    fn open_with_before(&self, mode: Mode, before: HWND) -> Result<()> {
         let a = app();
         a.menu().close();
         if let Some(s) = a.search.get() {
             s.close();
         }
-        let front = unsafe { GetForegroundWindow() };
-        a.note_active(front);
-        self.before.set(front);
+        self.before.set(before);
+        // Clear any prior thumbnails before registering the new mode's thumbnails.
+        self.panes.borrow_mut().clear();
+        self.shelf.set(None);
+        self.counts.set((0, 0));
+        self.header.set(D2D_RECT_F::default());
+        self.peek.set(None);
+        *self.row.borrow_mut() = vec![];
         let (ground, all) = (unsafe { FindWindowW(w!("Progman"), None)? }, rect(0.0, 0.0, a.sw as f32, a.sh as f32));
         let ground = Thumb::new(self.stage, ground)?;
         ground.put(&all);
         *self.ground.borrow_mut() = Some(ground);
-        // Minimised windows are in the dock and stay there, as on a Mac.
-        let edges = |r: RECT| rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
-        let wins: Vec<(HWND, D2D_RECT_F)> = apps::windows().into_iter().filter_map(|h| Some((h, edges(frame(h)?)))).collect();
-        let to = spread(&wins.iter().map(|w| w.1).collect::<Vec<_>>(), self.area(), 44.0 * a.scale);
-        let pane = |((h, from), to): (&(HWND, D2D_RECT_F), D2D_RECT_F)| {
-            let thumb = Thumb::new(self.stage, *h).ok()?;
-            Some(Pane { h: *h, entry: a.entry(*h), title: title(*h), thumb, from: *from, to })
+        let panes = match &mode {
+            Mode::All => self.collect_all(),
+            Mode::App(entry) => self.collect_app(entry),
         };
-        // The one at the very back first.
-        *self.panes.borrow_mut() = wins.iter().zip(to).rev().filter_map(pane).collect();
-        *self.spaces.borrow_mut() = Spaces::read();
-        for p in self.panes.borrow().iter().filter_map(|p| p.entry.as_ref()) {
-            self.icons.want(&p.id, (22.0 * a.scale) as i32);
+        if mode.is_app() && panes.is_empty() {
+            self.end();
+            return Ok(());
+        }
+        *self.panes.borrow_mut() = panes;
+        *self.mode.borrow_mut() = mode.clone();
+        match &mode {
+            Mode::All => {
+                *self.spaces.borrow_mut() = Spaces::read();
+                for p in self.panes.borrow().iter().filter_map(|p| p.entry.as_ref()) {
+                    self.icons.want(&p.id, (22.0 * a.scale) as i32);
+                }
+            }
+            Mode::App(entry) => {
+                self.icons.want(&entry.id, (22.0 * a.scale) as i32);
+            }
         }
         self.k.set(0.0);
         (self.sel.set(None), self.drawn.set(None), self.goal.set(None));
         self.place();
-        *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, a.sw, a.sh)?);
+        if self.surf.borrow().is_none() {
+            *self.surf.borrow_mut() = Some(Surface::new(&a.gfx, self.hwnd, a.sw, a.sh)?);
+        }
         self.now.set(Now::Opening);
         self.render(true)?;
         let mut p = POINT::default();
@@ -339,6 +513,106 @@ impl Overview {
         }
         self.back();
         Ok(())
+    }
+
+    fn collect_all(&self) -> Vec<Pane> {
+        let a = app();
+        // Minimised windows are in the dock and stay there, as on a Mac.
+        let edges = |r: RECT| rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+        let wins: Vec<(HWND, D2D_RECT_F)> = apps::windows().into_iter().filter_map(|h| Some((h, edges(frame(h)?)))).collect();
+        let to = spread(&wins.iter().map(|w| w.1).collect::<Vec<_>>(), self.area(), 44.0 * a.scale);
+        let pane = |((h, from), to): (&(HWND, D2D_RECT_F), D2D_RECT_F)| {
+            let thumb = Thumb::new(self.stage, *h).ok()?;
+            Some(Pane { h: *h, entry: a.entry(*h), title: title(*h), thumb, from: *from, to, minimized: false, label: Default::default() })
+        };
+        // The one at the very back first.
+        wins.iter().zip(to).rev().filter_map(pane).collect()
+    }
+
+    fn collect_app(&self, target: &Entry) -> Vec<Pane> {
+        let a = app();
+        let s = a.scale;
+        let edges = |r: RECT| rect(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+        let mut open_wins: Vec<(HWND, D2D_RECT_F)> = vec![];
+        let mut min_wins: Vec<HWND> = vec![];
+        for h in apps::windows() {
+            let Some(e) = a.entry(h) else { continue };
+            if !e.id.eq_ignore_ascii_case(&target.id) {
+                continue;
+            }
+            if unsafe { IsIconic(h) }.as_bool() {
+                min_wins.push(h);
+            } else if let Some(r) = frame(h) {
+                open_wins.push((h, edges(r)));
+            }
+        }
+        let area = self.area();
+        let (main_area, shelf_area) = if !open_wins.is_empty() && !min_wins.is_empty() {
+            let shelf_h = ((area.bottom - area.top) * 0.28).clamp(145.0 * s, 210.0 * s);
+            let split = area.bottom - shelf_h;
+            // Reserve room below main-area thumbnails for their title pills + breathing room above the divider.
+            let main = rect(area.left, area.top, area.right, split - 52.0 * s);
+            let shelf = rect(area.left, split + 32.0 * s, area.right, area.bottom - 26.0 * s);
+            self.shelf.set(Some(rect(0.0, split, a.sw as f32, a.sh as f32)));
+            (main, Some(shelf))
+        } else {
+            self.shelf.set(None);
+            let main = rect(area.left, area.top, area.right, area.bottom - 36.0 * s);
+            (main, None)
+        };
+        let mut panes = vec![];
+        if !open_wins.is_empty() {
+            // Leave extra vertical room so always-visible title pills never collide with the row below.
+            let to = spread_xy(&open_wins.iter().map(|w| w.1).collect::<Vec<_>>(), main_area, 40.0 * s, 72.0 * s);
+            for ((h, from), to) in open_wins.iter().zip(to).rev() {
+                if let Ok(thumb) = Thumb::new(self.stage, *h) {
+                    panes.push(Pane {
+                        h: *h,
+                        entry: Some(target.clone()),
+                        title: title(*h),
+                        thumb,
+                        from: *from,
+                        to,
+                        minimized: false,
+                        label: Default::default(),
+                    });
+                }
+            }
+        }
+        if !min_wins.is_empty() {
+            let mut entries = vec![];
+            for h in min_wins {
+                if let Ok(thumb) = Thumb::new(self.stage, h) {
+                    let sz = thumb.source_size().or_else(|| normal_rect(h)).unwrap_or((640.0 * s, 400.0 * s));
+                    entries.push((h, thumb, sz));
+                }
+            }
+            let sizes: Vec<(f32, f32)> = entries.iter().map(|e| e.2).collect();
+            let dests = if let Some(shelf) = shelf_area {
+                shelf_layout(&sizes, shelf, 32.0 * s)
+            } else {
+                // Only minimized windows exist: display them large in the main area.
+                let fake: Vec<D2D_RECT_F> = sizes.iter().map(|&(w, h)| rect(0.0, 0.0, w, h)).collect();
+                spread_xy(&fake, main_area, 40.0 * s, 72.0 * s)
+            };
+            for ((h, thumb, _), to) in entries.into_iter().zip(dests) {
+                let from = dock_origin(h, a.sw as f32, a.sh as f32);
+                panes.push(Pane {
+                    h,
+                    entry: Some(target.clone()),
+                    title: title(h),
+                    thumb,
+                    from,
+                    to,
+                    minimized: true,
+                    label: Default::default(),
+                });
+            }
+        }
+        let open_n = panes.iter().filter(|p| !p.minimized).count();
+        let min_n = panes.iter().filter(|p| p.minimized).count();
+        self.counts.set((open_n, min_n));
+        panes
     }
 
     /// Opens, also from halfway to closed.
@@ -386,7 +660,7 @@ impl Overview {
         let goal = if self.now.get() == Now::Opening { 1.0 } else { 0.0 };
         self.k.set(from + (goal - from) * (1.0 - (1.0 - p).powi(3)));
         self.place();
-        let _ = self.render(false);
+        let _ = self.render(self.mode.borrow().is_app());
         let (n, _, worst, last) = self.count.get();
         let wait = last.map_or(0.0, |l| l.elapsed().as_secs_f32() * 1000.0);
         self.count.set((n + 1, gone, worst.max(wait), Some(Instant::now())));
@@ -402,13 +676,62 @@ impl Overview {
     }
 
     fn place(&self) {
+        let peek = self.peek.get().filter(|_| self.now.get() == Now::Open);
         for p in self.panes.borrow().iter() {
-            p.thumb.put(&mix(&p.from, &p.to, self.k.get()));
+            if let Some((ph, pr)) = peek
+                && p.h == ph
+            {
+                p.thumb.put(&pr);
+            } else {
+                p.thumb.put(&mix(&p.from, &p.to, self.k.get()));
+            }
+        }
+    }
+
+    fn peek_window(&self, h: HWND) {
+        let a = app();
+        let s = a.scale;
+        let area = self.area();
+        let peek_area = rect(area.left, area.top - 8.0 * s, area.right, area.bottom - 38.0 * s);
+        let pr = {
+            let mut all = self.panes.borrow_mut();
+            let Some(i) = all.iter().position(|p| p.h == h) else { return };
+            let (sw, sh) = {
+                let p = &all[i];
+                if !p.minimized {
+                    size(&p.from)
+                } else {
+                    p.thumb.source_size().or_else(|| normal_rect(h)).unwrap_or_else(|| size(&p.to))
+                }
+            };
+            let pr = fit_rect(sw, sh, peek_area);
+            if i + 1 < all.len()
+                && let Ok(t) = Thumb::new(self.stage, h)
+            {
+                let mut p = all.remove(i);
+                p.thumb = t;
+                all.push(p);
+                self.sel.set(Some(Hit::Window(all.len() - 1)));
+            } else {
+                self.sel.set(Some(Hit::Window(i)));
+            }
+            pr
+        };
+        self.peek.set(Some((h, pr)));
+        self.place();
+        let _ = self.render(true);
+    }
+
+    fn unpeek(&self) {
+        if self.peek.take().is_some() {
+            self.place();
+            let _ = self.render(true);
         }
     }
 
     /// Back to normal, with this window in front.
     fn leave(&self, h: HWND) {
+        self.peek.set(None);
         self.lift(h);
         self.now.set(Now::Closing); // so that the change of the front window means nothing any more
         if apps::is_app_window(h) {
@@ -448,6 +771,7 @@ impl Overview {
             }
         }
         // Give everything back while closed.
+        self.peek.set(None);
         self.panes.borrow_mut().clear();
         *self.ground.borrow_mut() = None;
         *self.surf.borrow_mut() = None;
@@ -465,6 +789,13 @@ impl Overview {
         if !matches!(self.now.get(), Now::Opening | Now::Open) {
             return;
         }
+        if let Some((ph, _)) = self.peek.get() {
+            let same = matches!(hit, Some(Hit::Window(i)) if self.panes.borrow().get(i).is_some_and(|p| p.h == ph));
+            if same {
+                return self.leave(ph);
+            }
+            return self.unpeek();
+        }
         let h = match hit {
             Some(Hit::Window(i)) => self.panes.borrow().get(i).map(|p| p.h),
             Some(Hit::Space(i)) if i == self.spaces.borrow().now => None,
@@ -478,17 +809,86 @@ impl Overview {
 
     fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         let (x, y) = (x as f32, y as f32);
-        let row = self.row.borrow().iter().find(|r| inside(&r.1, x, y)).map(|r| r.0);
-        row.or_else(|| self.panes.borrow().iter().rposition(|p| inside(&p.to, x, y)).map(Hit::Window))
+        if let Some((ph, pr)) = self.peek.get() {
+            let panes = self.panes.borrow();
+            let i = panes.iter().position(|p| p.h == ph)?;
+            return (inside(&pr, x, y) || inside(&panes[i].label.get(), x, y)).then_some(Hit::Window(i));
+        }
+        if !self.mode.borrow().is_app()
+            && let Some(r) = self.row.borrow().iter().find(|r| inside(&r.1, x, y)).map(|r| r.0)
+        {
+            return Some(r);
+        }
+        self.panes.borrow().iter().rposition(|p| inside(&p.to, x, y) || inside(&p.label.get(), x, y)).map(Hit::Window)
     }
 
     fn select(&self, h: Option<Hit>) {
+        if self.peek.get().is_some() {
+            return;
+        }
         if self.sel.replace(h) != h && self.now.get() == Now::Open {
             let _ = self.render(false);
         }
     }
 
+    fn cycle_app(&self, back: bool) {
+        let current = match &*self.mode.borrow() {
+            Mode::App(e) => e.id.clone(),
+            Mode::All => return,
+        };
+        let apps = open_apps();
+        if apps.len() <= 1 {
+            return;
+        }
+        let i = apps.iter().position(|e| e.id.eq_ignore_ascii_case(&current)).unwrap_or(0);
+        let next = if back { (i + apps.len() - 1) % apps.len() } else { (i + 1) % apps.len() };
+        let before = self.before.get();
+        if self.open_with_before(Mode::App(apps[next].clone()), before).is_err() {
+            self.end();
+        }
+    }
+
     fn key(&self, k: VIRTUAL_KEY) {
+        let is_app = self.mode.borrow().is_app();
+        if is_app && k == VK_TAB {
+            let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
+            return self.cycle_app(shift);
+        }
+        if is_app && let Some((ph, _)) = self.peek.get() {
+            match k {
+                VK_ESCAPE | VK_SPACE => self.unpeek(),
+                VK_RETURN => self.leave(ph),
+                VK_LEFT | VK_RIGHT => {
+                    let next = {
+                        let panes = self.panes.borrow();
+                        let n = panes.len();
+                        if n <= 1 {
+                            return;
+                        }
+                        let i = panes.iter().position(|p| p.h == ph).unwrap_or(0);
+                        let j = if k == VK_RIGHT { (i + 1) % n } else { (i + n - 1) % n };
+                        panes[j].h
+                    };
+                    self.peek_window(next);
+                }
+                _ => {}
+            }
+            return;
+        }
+        if is_app && k == VK_SPACE {
+            let h = {
+                let panes = self.panes.borrow();
+                let idx = match self.sel.get() {
+                    Some(Hit::Window(i)) if i < panes.len() => Some(i),
+                    _ => panes.len().checked_sub(1),
+                };
+                idx.map(|i| panes[i].h)
+            };
+            if let Some(h) = h {
+                self.peek_window(h);
+            }
+            return;
+        }
         let to: Vec<D2D_RECT_F> = self.panes.borrow().iter().map(|p| p.to).collect();
         let at = if let Some(Hit::Window(i)) = self.sel.get() { Some(i) } else { None };
         let (dx, dy) = match k {
@@ -503,9 +903,11 @@ impl Overview {
         };
         let n = to.len();
         if n > 0 {
+            let shift = k == VK_TAB && unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
             // The first press takes the window that was in front, the last in the list.
             self.select(Some(Hit::Window(match at {
                 None => n - 1,
+                Some(i) if shift => (i + 1) % n,
                 Some(i) if k == VK_TAB => (i + n - 1) % n,
                 Some(i) => beside(&to, i, dx, dy),
             })));
@@ -514,6 +916,9 @@ impl Overview {
 
     /// Draws everything, and shows only what can have changed unless `all` is wanted.
     fn render(&self, all: bool) -> Result<()> {
+        if let Mode::App(entry) = self.mode.borrow().clone() {
+            return self.render_app(&entry, all);
+        }
         let surf = self.surf.borrow();
         let Some(surf) = surf.as_ref() else { return Ok(()) };
         let (a, panes) = (app(), self.panes.borrow());
@@ -564,6 +969,174 @@ impl Overview {
             surf.patch(part)?;
         }
         Ok(())
+    }
+
+    /// Renders App Exposé: dimmed wallpaper (thumbnails kept crisp and bright), top app header pill,
+    /// subtle frames + blue glow on selection, always-visible title pills, and minimized shelf strip.
+    fn render_app(&self, entry: &Entry, all: bool) -> Result<()> {
+        let surf = self.surf.borrow();
+        let Some(surf) = surf.as_ref() else { return Ok(()) };
+        let (a, panes, k) = (app(), self.panes.borrow(), self.k.get());
+        let (s, w, h) = (a.scale, surf.w as f32, surf.h as f32);
+        let sel = self.sel.get().filter(|_| self.now.get() == Now::Open);
+        if let Some((ph, pr)) = self.peek.get().filter(|_| self.now.get() == Now::Open) {
+            return self.render_peek(entry, ph, pr);
+        }
+        let holes: Vec<D2D_RECT_F> = panes.iter().map(|p| mix(&p.from, &p.to, k)).collect();
+        let shelf = self.shelf.get();
+        let mut header_icon = None;
+        let mut header_rect = D2D_RECT_F::default();
+        surf.draw(|rt| unsafe {
+            // Windows only sends the mouse to pixels that are not fully clear.
+            rt.FillRectangle(&rect(0.0, 0.0, w, h), &brush(rt, rgba(0.5, 0.5, 0.5, 0.012))?);
+            fill_around(rt, rect(0.0, 0.0, w, h), &holes, rgba(0.0, 0.0, 0.0, 0.42 * k))?;
+            if let Some(sr) = shelf {
+                fill_around(rt, sr, &holes, rgba(0.0, 0.0, 0.0, 0.24 * k))?;
+                rt.DrawLine(
+                    windows_numerics::Vector2 { X: 0.0, Y: sr.top.round() },
+                    windows_numerics::Vector2 { X: w, Y: sr.top.round() },
+                    &brush(rt, rgba(1.0, 1.0, 1.0, 0.18 * k))?,
+                    1.0,
+                    None,
+                );
+                let lf = a.gfx.font(11.0 * s, 600)?;
+                text(rt, &lf, "MINIMIZED", rect(0.0, sr.top + 8.0 * s, w, sr.top + 26.0 * s), &brush(rt, rgba(1.0, 1.0, 1.0, 0.65 * k))?, Align::Center);
+            }
+            let (hr, icon) = self.app_header(rt, entry)?;
+            header_rect = hr;
+            header_icon = Some(icon);
+            let f = a.gfx.font(12.5 * s, 600)?;
+            for (i, p) in panes.iter().enumerate() {
+                let is_sel = sel == Some(Hit::Window(i));
+                let cur = holes[i];
+                if is_sel {
+                    let glow = rect(cur.left - 4.0 * s, cur.top - 4.0 * s, cur.right + 4.0 * s, cur.bottom + 4.0 * s);
+                    rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: glow, radiusX: 11.0 * s, radiusY: 11.0 * s }, &brush(rt, rgba(0.04, 0.48, 1.0, 0.34))?, 8.0 * s, None);
+                    let ring = rect(cur.left - 2.5 * s, cur.top - 2.5 * s, cur.right + 2.5 * s, cur.bottom + 2.5 * s);
+                    rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: ring, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush(rt, rgba(0.04, 0.48, 1.0, 1.0))?, 4.0 * s, None);
+                } else {
+                    let edge = rect(cur.left - 0.5, cur.top - 0.5, cur.right + 0.5, cur.bottom + 0.5);
+                    rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: edge, radiusX: 7.0 * s, radiusY: 7.0 * s }, &brush(rt, rgba(1.0, 1.0, 1.0, 0.16 * k))?, 1.0, None);
+                }
+                if k > 0.05 {
+                    let max_tw = max_label_width(&panes, i, s, shelf.is_some());
+                    let label_text = if p.title.trim().is_empty() { entry.name.as_str() } else { p.title.as_str() };
+                    let name = shorten(&a.gfx, &f, label_text, max_tw)?;
+                    let tw = text_width(&a.gfx, &f, &name)?.ceil();
+                    let (pw, ph) = (tw + 22.0 * s, 26.0 * s);
+                    let l = (middle(&cur).0 - pw / 2.0).clamp(4.0, (w - pw - 4.0).max(4.0)).round();
+                    let t = (cur.bottom + 8.0 * s).min(h - ph - 4.0).round();
+                    let pr = rect(l, t, l + pw, t + ph);
+                    p.label.set(pr);
+                    let pill = D2D1_ROUNDED_RECT { rect: pr, radiusX: ph / 2.0, radiusY: ph / 2.0 };
+                    if is_sel {
+                        rt.FillRoundedRectangle(&pill, &brush(rt, rgba(0.04, 0.48, 1.0, 0.94 * k))?);
+                        rt.DrawRoundedRectangle(&pill, &brush(rt, rgba(1.0, 1.0, 1.0, 0.28 * k))?, 1.0, None);
+                        text(rt, &f, &name, pr, &brush(rt, rgba(1.0, 1.0, 1.0, k))?, Align::Center);
+                    } else {
+                        rt.FillRoundedRectangle(&pill, &brush(rt, rgba(0.06, 0.06, 0.08, 0.56 * k))?);
+                        rt.DrawRoundedRectangle(&pill, &brush(rt, rgba(1.0, 1.0, 1.0, 0.12 * k))?, 1.0, None);
+                        text(rt, &f, &name, pr, &brush(rt, rgba(1.0, 1.0, 1.0, 0.92 * k))?, Align::Center);
+                    }
+                } else {
+                    p.label.set(D2D_RECT_F::default());
+                }
+            }
+            Ok(())
+        })?;
+        self.header.set(header_rect);
+        if let Some((x, y, n)) = header_icon {
+            self.icons.paint(&surf.canvas(), &entry.id, x, y, n);
+        }
+        let old = self.drawn.replace(sel);
+        if all {
+            return surf.present(0, 0, 255);
+        }
+        let around = |i: usize| {
+            let p = panes.get(i)?;
+            let lr = p.label.get();
+            let left = (p.to.left - 12.0 * s).min(if lr.right > lr.left { lr.left - 4.0 } else { p.to.left });
+            let right = (p.to.right + 12.0 * s).max(if lr.right > lr.left { lr.right + 4.0 } else { p.to.right });
+            let bottom = (p.to.bottom + 12.0 * s).max(if lr.bottom > lr.top { lr.bottom + 4.0 } else { p.to.bottom });
+            Some(rect(left, p.to.top - 12.0 * s, right, bottom))
+        };
+        let mut parts = vec![rect(header_rect.left - 4.0, header_rect.top - 4.0, header_rect.right + 4.0, header_rect.bottom + 4.0)];
+        for i in [old, sel].into_iter().flatten() {
+            if let Hit::Window(i) = i {
+                parts.extend(around(i));
+            }
+        }
+        for p in parts {
+            let part = RECT { left: p.left.max(0.0) as i32, top: p.top.max(0.0) as i32, right: p.right.min(w).ceil() as i32, bottom: p.bottom.min(h).ceil() as i32 };
+            surf.patch(part)?;
+        }
+        Ok(())
+    }
+
+    /// Renders the enlarged Quick Look preview for a window while staying inside App Exposé.
+    fn render_peek(&self, entry: &Entry, ph: HWND, pr: D2D_RECT_F) -> Result<()> {
+        let surf = self.surf.borrow();
+        let Some(surf) = surf.as_ref() else { return Ok(()) };
+        let (a, panes) = (app(), self.panes.borrow());
+        let (s, w, h) = (a.scale, surf.w as f32, surf.h as f32);
+        let Some(p) = panes.iter().find(|p| p.h == ph) else { return Ok(()) };
+        surf.draw(|rt| unsafe {
+            rt.FillRectangle(&rect(0.0, 0.0, w, h), &brush(rt, rgba(0.5, 0.5, 0.5, 0.012))?);
+            fill_around(rt, rect(0.0, 0.0, w, h), &[pr], rgba(0.0, 0.0, 0.0, 0.72))?;
+            let glow = rect(pr.left - 4.0 * s, pr.top - 4.0 * s, pr.right + 4.0 * s, pr.bottom + 4.0 * s);
+            rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: glow, radiusX: 11.0 * s, radiusY: 11.0 * s }, &brush(rt, rgba(0.04, 0.48, 1.0, 0.36))?, 8.0 * s, None);
+            let ring = rect(pr.left - 2.5 * s, pr.top - 2.5 * s, pr.right + 2.5 * s, pr.bottom + 2.5 * s);
+            rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: ring, radiusX: 9.0 * s, radiusY: 9.0 * s }, &brush(rt, rgba(0.04, 0.48, 1.0, 1.0))?, 4.0 * s, None);
+            let f = a.gfx.font(13.0 * s, 600)?;
+            let label_text = if p.title.trim().is_empty() { entry.name.as_str() } else { p.title.as_str() };
+            let name = shorten(&a.gfx, &f, label_text, (size(&pr).0).clamp(160.0 * s, 520.0 * s))?;
+            let tw = text_width(&a.gfx, &f, &name)?.ceil();
+            let (pw, ph_h) = (tw + 26.0 * s, 28.0 * s);
+            let l = (middle(&pr).0 - pw / 2.0).clamp(4.0, (w - pw - 4.0).max(4.0)).round();
+            let t = (pr.bottom + 10.0 * s).min(h - ph_h - 4.0).round();
+            let pill_rect = rect(l, t, l + pw, t + ph_h);
+            p.label.set(pill_rect);
+            let pill = D2D1_ROUNDED_RECT { rect: pill_rect, radiusX: ph_h / 2.0, radiusY: ph_h / 2.0 };
+            rt.FillRoundedRectangle(&pill, &brush(rt, rgba(0.04, 0.48, 1.0, 0.94))?);
+            rt.DrawRoundedRectangle(&pill, &brush(rt, rgba(1.0, 1.0, 1.0, 0.28))?, 1.0, None);
+            text(rt, &f, &name, pill_rect, &brush(rt, rgba(1.0, 1.0, 1.0, 1.0))?, Align::Center);
+            Ok(())
+        })?;
+        surf.present(0, 0, 255)
+    }
+
+    /// Top pill for App Exposé: app icon, app name, and window count.
+    fn app_header(&self, rt: &ID2D1RenderTarget, entry: &Entry) -> Result<(D2D_RECT_F, (f32, f32, f32))> {
+        let (a, k) = (app(), self.k.get());
+        let s = a.scale;
+        let name_f = a.gfx.font(13.0 * s, 600)?;
+        let count_f = a.gfx.font(12.5 * s, 500)?;
+        let name = shorten(&a.gfx, &name_f, &entry.name, 260.0 * s)?;
+        let (open_n, min_n) = self.counts.get();
+        let count_text = match (open_n, min_n) {
+            (o, 0) if o == 1 => "1 window".into(),
+            (o, 0) => format!("{o} windows"),
+            (0, m) if m == 1 => "1 minimized".into(),
+            (0, m) => format!("{m} minimized"),
+            (o, m) => format!("{o} open \u{00B7} {m} minimized"),
+        };
+        let (ic, nw, cw) = (22.0 * s, text_width(&a.gfx, &name_f, &name)?.ceil(), text_width(&a.gfx, &count_f, &count_text)?.ceil());
+        let (pad, gap) = (10.0 * s, 8.0 * s);
+        let w = (pad + ic + gap + nw + gap + 4.0 * s + cw + pad + 4.0 * s).ceil();
+        let high = (34.0 * s).round();
+        let l = ((a.sw as f32 - w) / 2.0).round();
+        let t = (self.area().top - 50.0 * s - (1.0 - k) * 16.0 * s).round();
+        let r = rect(l, t, l + w, t + high);
+        let pill = D2D1_ROUNDED_RECT { rect: r, radiusX: high / 2.0, radiusY: high / 2.0 };
+        unsafe {
+            rt.FillRoundedRectangle(&pill, &brush(rt, rgba(0.09, 0.09, 0.10, 0.68 * k))?);
+            rt.DrawRoundedRectangle(&pill, &brush(rt, rgba(1.0, 1.0, 1.0, 0.22 * k))?, 1.0, None);
+            let nx = l + pad + ic + gap;
+            text(rt, &name_f, &name, rect(nx, t, nx + nw + 2.0, t + high), &brush(rt, rgba(1.0, 1.0, 1.0, 0.96 * k))?, Align::Left);
+            let cx = nx + nw + gap + 4.0 * s;
+            text(rt, &count_f, &count_text, rect(cx, t, l + w - pad, t + high), &brush(rt, rgba(1.0, 1.0, 1.0, 0.62 * k))?, Align::Left);
+        }
+        Ok((r, (l + pad - 2.0 * s, t + (high - ic) / 2.0, ic)))
     }
 
     /// The desktops, in the middle below the menu bar. It comes down while the windows move.
@@ -623,6 +1196,57 @@ fn title(h: HWND) -> String {
     let mut b = [0u16; 200];
     let n = unsafe { GetWindowTextW(h, &mut b) } as usize;
     String::from_utf16_lossy(&b[..n])
+}
+
+/// Computes the widest text width for pane `i`'s centered title pill so it never touches a same-row neighbor.
+fn max_label_width(panes: &[Pane], i: usize, s: f32, has_shelf: bool) -> f32 {
+    let p = &panes[i];
+    let r = &p.to;
+    let w = size(r).0;
+    let pad = 22.0 * s;
+    let base = if p.minimized && has_shelf { w + 16.0 * s } else { w + 40.0 * s };
+    let mut max_pill = base.min(402.0 * s);
+    for (j, other) in panes.iter().enumerate() {
+        if j == i || other.to.bottom <= r.top || other.to.top >= r.bottom {
+            continue;
+        }
+        let gap = if other.to.left >= r.right {
+            other.to.left - r.right
+        } else if r.left >= other.to.right {
+            r.left - other.to.right
+        } else {
+            continue;
+        };
+        max_pill = max_pill.min(w + gap - 12.0 * s);
+    }
+    (max_pill - pad).max(48.0 * s)
+}
+
+/// Fills `bounds` with `color` while leaving every rect in `holes` untouched, so thumbnails stay crisp and bright.
+unsafe fn fill_around(rt: &ID2D1RenderTarget, bounds: D2D_RECT_F, holes: &[D2D_RECT_F], color: D2D1_COLOR_F) -> Result<()> {
+    if color.a <= 0.001 {
+        return Ok(());
+    }
+    unsafe {
+        let f = rt.GetFactory()?;
+        let mut mask: ID2D1Geometry = f.CreateRectangleGeometry(&bounds)?.cast()?;
+        for r in holes {
+            if r.right <= r.left || r.bottom <= r.top {
+                continue;
+            }
+            if r.right <= bounds.left || r.left >= bounds.right || r.bottom <= bounds.top || r.top >= bounds.bottom {
+                continue;
+            }
+            let hole = f.CreateRectangleGeometry(r)?;
+            let next = f.CreatePathGeometry()?;
+            let sink = next.Open()?;
+            mask.CombineWithGeometry(&hole, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sink)?;
+            sink.Close()?;
+            mask = next.cast()?;
+        }
+        rt.FillGeometry(&mask, &brush(rt, color)?, None);
+    }
+    Ok(())
 }
 
 impl Win for Overview {
